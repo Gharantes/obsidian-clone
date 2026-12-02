@@ -418,6 +418,21 @@ async fn image_import(app: AppHandle, window: WebviewWindow, folder: String, vid
     Ok(json!({ "paths": paths, "error": (!errors.is_empty()).then(|| errors.join("\n")) }))
 }
 
+// Adds one file dropped from the system (Explorer, the desktop) into a folder: the body is its raw
+// bytes, and the `folder` and `name` headers are percent-encoded. Resolves to its path.
+#[tauri::command]
+fn image_drop(state: AppState, window: WebviewWindow, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("Expected the file's bytes".into());
+    };
+    let header = |key: &str| {
+        let v = request.headers().get(key).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        percent_encoding::percent_decode_str(v).decode_utf8_lossy().into_owned()
+    };
+    let (folder, name) = (header("folder"), header("name"));
+    in_book(&state, &window, |db, b| images::import(db, b, &folder, &name, data))?
+}
+
 // Downloads a pixiv artwork's images into `folder`/<artwork id>; resolves to { paths, error } like
 // image_import, or fails when nothing could be downloaded.
 #[tauri::command]
@@ -616,7 +631,7 @@ fn main() {
             fs_list, fs_read, fs_write, fs_rename, fs_move, fs_remove, fs_create, fs_create_note,
             chat_list, chat_get, chat_save, chat_remove,
             settings_get, settings_set,
-            ai_generate, ai_cancel, ai_detect_claude, ai_models, ai_test, image_list, image_import, image_import_pixiv, image_import_reddit, image_remove, image_move, image_folder_create, image_folder_move, image_folder_remove, image_rename, image_save,
+            ai_generate, ai_cancel, ai_detect_claude, ai_models, ai_test, image_list, image_import, image_drop, image_import_pixiv, image_import_reddit, image_remove, image_move, image_folder_create, image_folder_move, image_folder_remove, image_rename, image_save,
             image_generate
         ])
         // Serves book images at img://localhost/<book id>%2F<image path>, and their thumbnails with

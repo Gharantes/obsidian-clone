@@ -139,6 +139,12 @@ const images = {
   // folder, renaming any whose name the folder already has; `error` lists any that weren't added.
   // Videos live with the images, under the same calls.
   import: (folder: string, videos = true): Promise<{ paths: string[]; error: string | null }> => invoke('image_import', { folder, videos }),
+  // Adds a file dropped from the system into the folder, like import; resolves to its path, and
+  // rejects with a message when it isn't an image or video.
+  drop: async (folder: string, file: File): Promise<string> =>
+    invoke('image_drop', new Uint8Array(await file.arrayBuffer()), {
+      headers: { folder: encodeURIComponent(folder), name: encodeURIComponent(file.name) }
+    }),
   // Downloads a pixiv artwork's images (link or id) into folder/<artwork id>, skipping ones already
   // there; rejects with a message when nothing could be downloaded.
   importPixiv: (folder: string, link: string): Promise<{ paths: string[]; error: string | null }> => invoke('image_import_pixiv', { folder, link }),

@@ -129,26 +129,54 @@ export function createAssets(o: AssetsOpts) {
     return [...subfolders, ...files]
   }
 
-  // Dropping a dragged image or folder on `el` moves it into folder `dest`.
+  // Dropping a dragged image or folder on `el` moves it into folder `dest`; dropping files from the
+  // system (Explorer, the desktop) adds them there.
   function dropTarget(el: HTMLElement, dest: string) {
     const ok = () => {
       if (!dragging) return false
       if ('image' in dragging) return parentOf(dragging.image) !== dest
       return parentOf(dragging.folder) !== dest && !under(dest, dragging.folder)
     }
+    const files = (ev: DragEvent) => !dragging && !!ev.dataTransfer?.types.includes('Files')
     el.ondragover = (ev) => {
-      if (!ok()) return
+      if (!ok() && !files(ev)) return
       ev.preventDefault()
       ev.stopPropagation()
+      if (files(ev)) ev.dataTransfer!.dropEffect = 'copy'
+      // Only the innermost target shows as one.
+      for (const d of list.querySelectorAll('.drop')) if (d !== el) d.classList.remove('drop')
+      if (el !== list) list.classList.remove('drop')
       el.classList.add('drop')
     }
-    el.ondragleave = () => el.classList.remove('drop')
+    el.ondragleave = (ev) => {
+      if (!el.contains(ev.relatedTarget as Node | null)) el.classList.remove('drop')
+    }
     el.ondrop = (ev) => {
       ev.preventDefault()
       ev.stopPropagation()
       el.classList.remove('drop')
-      if (ok()) move(dragging!, dest)
+      if (files(ev)) addDropped(dest, [...ev.dataTransfer!.files])
+      else if (ok()) move(dragging!, dest)
     }
+  }
+
+  // Adds files dropped from the system into `folder`, one at a time, then lists any that weren't
+  // added (not images or videos, or folders).
+  async function addDropped(folder: string, dropped: File[]) {
+    if (!dropped.length) return
+    const errors: string[] = []
+    let added = 0
+    for (const file of dropped) {
+      try {
+        await api.images.drop(folder, file)
+        added++
+      } catch (e) {
+        errors.push(String(e))
+      }
+    }
+    if (added) reveal(folder)
+    load()
+    if (errors.length) alert(`${errors.length === 1 ? "A file wasn't" : `${errors.length} files weren't`} added:\n${errors.join('\n')}`)
   }
 
   const redraw = () => {

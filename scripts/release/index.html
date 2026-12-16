@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>New release</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root { color-scheme: light dark; --error: light-dark(#b3261e, #ff8a80); --done: light-dark(#1b6e34, #7ddc94); }
+      body { font: 15px/1.5 system-ui, sans-serif; margin: 24px auto; max-width: 560px; padding: 0 24px; }
+      h1 { font-size: 20px; margin: 0 0 16px; }
+      h2, legend, label[for] { font-size: 15px; font-weight: 600; margin: 0 0 4px; padding: 0; display: block; }
+      section, fieldset { border: 0; margin: 0 0 20px; padding: 0; }
+      ul { list-style: none; margin: 0; padding: 0; }
+      #previous, #changes { max-height: 150px; overflow: auto; }
+      #previous li, #rows li { display: flex; gap: 12px; padding: 4px 0; }
+      #previous b { min-width: 70px; }
+      #rows b { min-width: 130px; }
+      input[name='version'] { font: inherit; padding: 6px 8px; width: 140px; }
+      fieldset label { display: block; }
+      button { font: inherit; padding: 8px 16px; }
+      progress { width: 100%; height: 18px; }
+      .error, .failed { color: var(--error); }
+      .done { color: var(--done); }
+      .waiting { opacity: 0.65; }
+      p { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-line; }
+    </style>
+  </head>
+  <body>
+    <form id="form">
+      <h1>New release</h1>
+      <section>
+        <h2>Previous versions</h2>
+        <ul id="previous"><li>Checking GitHub…</li></ul>
+      </section>
+      <section>
+        <label for="version">New version</label>
+        <input id="version" name="version" autocomplete="off" required autofocus aria-describedby="version-error" />
+        <p id="version-error" class="error" role="status"></p>
+      </section>
+      <fieldset>
+        <legend>Release for</legend>
+        <label><input type="radio" name="platforms" value="both" required /> Linux and Windows</label>
+        <label><input type="radio" name="platforms" value="linux" /> Linux only</label>
+        <label><input type="radio" name="platforms" value="windows" /> Windows only</label>
+      </fieldset>
+      <section role="status">
+        <p id="ahead"></p>
+        <p id="problem" class="error"></p>
+        <ul id="changes"></ul>
+      </section>
+      <button id="submit" disabled>Release</button>
+    </form>
+
+    <main id="running" hidden>
+      <h1 id="heading"></h1>
+      <progress id="bar" max="1" value="0" aria-labelledby="heading"></progress>
+      <p id="percent">0%</p>
+      <ul id="rows"></ul>
+      <p id="note" role="status"></p>
+      <p id="result" class="error" role="alert"></p>
+      <p><a id="open" target="_blank" rel="noreferrer" hidden></a></p>
+      <button id="back" hidden>Back</button>
+    </main>
+
+    <p id="disconnected" class="error" role="alert" hidden>The release tool stopped. Run "npm run release" again.</p>
+
+    <script>
+      const $ = (id) => document.getElementById(id)
+      const form = $('form')
+      let current
+
+      // Every answer is JSON; failures come as { error }.
+      const api = (route, options) =>
+        fetch(route, options).then((r) => r.json()).catch((e) => ({ error: e.message }))
+
+      function item(className, ...texts) {
+        const li = document.createElement('li')
+        li.className = className
+        texts.forEach((text, i) => {
+          const el = document.createElement(i ? 'span' : 'b')
+          el.textContent = text
+          li.append(el)
+        })
+        return li
+      }
+
+      async function checkForm() {
+        const version = form.version.value.trim()
+        const answer = version ? await api(`version-problem?version=${encodeURIComponent(version)}`) : null
+        if (version !== form.version.value.trim()) return
+        const problem = answer?.error ?? answer
+        $('version-error').textContent = problem ?? ''
+        $('submit').textContent = version && !problem ? `Release ${version}` : 'Release'
+        $('submit').disabled = !version || !!problem || !form.platforms.value || !current || !!current.problem
+      }
+
+      async function refresh() {
+        const status = await api('status')
+        current = status.error ? undefined : status
+        $('problem').textContent = status.error ?? status.problem ?? ''
+        $('ahead').textContent = status.ahead ? `${status.ahead} commit(s) not on GitHub yet will be pushed too.` : ''
+        $('changes').replaceChildren(...(status.changes ?? []).map((file) => item('', file)))
+        $('previous').replaceChildren(
+          ...(status.previous ?? []).map((p) =>
+            item('', p.version, p.date ? new Date(p.date).toLocaleDateString() : 'Tag only', p.platforms.join(', '))),
+        )
+        if (!$('previous').children.length) $('previous').append(status.error ? 'Could not load.' : 'None yet.')
+        checkForm()
+      }
+
+      function show(state) {
+        form.hidden = !!state
+        $('running').hidden = !state
+        if (!state) return
+        const { version, value, rows, note, finished, error, url } = state
+        $('heading').textContent =
+          !finished ? `Releasing ${version}` : error ? `${version} was not released` : `${version} is released`
+        $('bar').value = value
+        $('percent').textContent = `${Math.floor(value * 100)}%`
+        $('rows').replaceChildren(...rows.map((row) => item(row.state, row.name, row.detail)))
+        $('note').textContent = note ?? ''
+        $('result').textContent = error ?? ''
+        $('open').hidden = !url
+        $('open').href = url ?? ''
+        $('open').textContent = error ? 'See the build on GitHub' : 'Open the release'
+        $('back').hidden = !error
+      }
+
+      const events = new EventSource('events')
+      events.onmessage = (e) => show(JSON.parse(e.data))
+      events.onopen = () => ($('disconnected').hidden = true)
+      events.onerror = () => ($('disconnected').hidden = false)
+
+      form.oninput = checkForm
+      form.onsubmit = async (e) => {
+        e.preventDefault()
+        $('submit').disabled = true
+        const body = JSON.stringify({ version: form.version.value.trim(), platforms: form.platforms.value })
+        const { error } = await api('release', { method: 'POST', body })
+        if (error) $('problem').textContent = error
+      }
+      $('back').onclick = () => {
+        show(null)
+        refresh()
+      }
+      // Picks up commits made while this page was open.
+      window.onfocus = () => form.hidden || refresh()
+      refresh()
+    </script>
+  </body>
+</html>

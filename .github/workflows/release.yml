@@ -1,42 +1,146 @@
 name: Release
 
+# Started by `npm run release`.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      platforms:
+        type: choice
+        options: [both, linux, windows]
+        required: true
+
+permissions:
+  contents: read
+
+concurrency: release
 
 jobs:
-  # Windows only for now. Linux and macOS can come back as a matrix (they were ubuntu-22.04, which
-  # needs the webkit2gtk packages installed, and macos-latest with --target universal-apple-darwin).
-  build:
-    permissions:
-      contents: write
-    runs-on: windows-latest
+  checks:
+    name: Checks
+    runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Get the code
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Install the Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      # Restores the cache warm-cache.yml saves on main: a run can't use caches saved under other
-      # tags, so this one doesn't save its own.
-      - uses: swatinem/rust-cache@v2
+      - name: Restore the build cache
+        uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          shared-key: windows
+          shared-key: checks
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check the types
+        run: npm run typecheck
+
+      - name: Run the frontend tests
+        run: npm test
+
+      - name: Run the backend tests
+        run: npm run test:rust
+
+  build:
+    name: Build ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: ${{ fromJSON(inputs.platforms == 'both' && '["linux","windows"]' || format('["{0}"]', inputs.platforms)) }}
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-22.04' || 'windows-latest' }}
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install the Linux libraries
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # The cache warm-cache.yml saves.
+      - name: Restore the build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: ${{ matrix.os }}
           save-if: false
 
-      - run: npm ci
+      - name: Install dependencies
+        run: npm ci
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build and sign the installers
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: npx tauri build --bundles ${{ matrix.os == 'linux' && 'appimage' || 'nsis,msi' }}
+
+      - name: Collect the installers
+        shell: bash
+        run: |
+          mkdir installers
+          find src-tauri/target/release/bundle -maxdepth 2 -type f \
+            \( -name '*.AppImage*' -o -name '*.exe*' -o -name '*.msi*' \) -exec cp {} installers/ \;
+
+      - name: Upload the installers
+        uses: actions/upload-artifact@v7
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: obsidian-clone ${{ github.ref_name }}
-          releaseDraft: false
+          name: ${{ matrix.os }}
+          path: installers
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [checks, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download the installers
+        uses: actions/download-artifact@v8
+        with:
+          path: installers
+          merge-multiple: true
+
+      - name: Get the previous update files
+        run: gh release download --pattern 'latest*.json' --dir previous
+
+      - name: Write the update files
+        run: node scripts/release/update-files.ts installers previous
+
+      # The version tag is created here, so a failed build does not use up the number.
+      - name: Publish the release
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh release create "v$version" installers/* --target "$GITHUB_SHA" --title "obsidian-clone v$version" --notes ""

@@ -8,7 +8,8 @@ export type Turn = { role: 'user' | 'assistant'; text: string; notes?: string[] 
 export type AiRequest = { instruction: string; history: Turn[]; path: string | null; doc: string; from: number; to: number }
 
 export type PromptInput = AiRequest & {
-  book: string
+  // Null in the library.
+  book: string | null
   outline: string
   // Other notes the chat points at.
   notes: { path: string; text: string }[]
@@ -31,6 +32,11 @@ Then one block per change:
 - Note text is Markdown, in the book's language unless asked otherwise. No preamble, no code fences.
 - Make no changes when the user only asks a question.`
 
+// For chats in the library, with no book open.
+export const LIBRARY_SYSTEM = `You are a writing assistant inside an app where people write books. The user is in their library with no book open. Answer them and help with ideas, plans and drafts.
+
+You can't see or change their books here. If they ask for that, tell them to open the book and ask there. Answer in plain text, in the user's language, without tags.`
+
 const head = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '\n[…]' : s)
 const tail = (s: string, n: number) => (s.length > n ? '[…]\n' + s.slice(-n) : s)
 
@@ -47,6 +53,9 @@ export function outline(entries: Entry[], open: string | null, depth = 0): strin
 
 // What a note is called in links: its path without ".md".
 export const noteName = (path: string) => path.replace(/\.md$/, '')
+
+// Where a chat is from, for lists of every book's chats.
+export const chatPlace = (c: { bookTitle: string | null; note: string | null }) => [c.bookTitle ?? 'No book', ...(c.note ? [noteName(c.note)] : [])].join(' · ')
 
 // Every note in the book.
 export function notePaths(entries: Entry[]): string[] {
@@ -76,14 +85,14 @@ export function mentioned(text: string, entries: Entry[]): string[] {
 // The user message: book context, the notes pointed at, the open note with the cursor or selection
 // marked, the chat, then the request.
 export function buildPrompt(p: PromptInput): string {
-  const parts = [`Book: "${p.book}"`]
+  const parts = p.book === null ? [] : [`Book: "${p.book}"`]
   if (p.outline) parts.push(`Book outline:\n${head(p.outline, 6000)}`)
   for (const n of p.notes) parts.push(`Note "${n.path}":\n"""\n${head(n.text, 12000)}\n"""`)
   if (p.path) {
     const sel = p.to > p.from ? `<selection>${p.doc.slice(p.from, p.to)}</selection>` : '<cursor/>'
     const note = p.doc.length > 40000 ? `${tail(p.doc.slice(0, p.from), 30000)}${sel}${head(p.doc.slice(p.to), 10000)}` : p.doc.slice(0, p.from) + sel + p.doc.slice(p.to)
     parts.push(`Open note "${p.path}" (the user's cursor or selection is marked):\n"""\n${note}\n"""`)
-  } else parts.push('No note is open.')
+  } else if (p.book !== null) parts.push('No note is open.')
   const changed = (t: Turn) => (t.notes?.length ? ` (changed ${t.notes.join(', ')})` : '')
   if (p.history.length) parts.push(`Chat so far:\n${p.history.map((t) => `${t.role === 'user' ? 'User' : 'You'}: ${head(t.text, 2000)}${changed(t)}`).join('\n')}`)
   parts.push(`User: ${p.instruction}`)

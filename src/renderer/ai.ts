@@ -2,7 +2,7 @@ import { StateEffect, StateField, type ChangeSet, type Text } from '@codemirror/
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view'
 import type { Entry } from './api.ts'
 import { find } from './explorer.ts'
-import { CHANGE, endSeparator, notePaths, noteName, parseReply, placeEdits, type Edit, type Turn } from './prompt.ts'
+import { CHANGE, chatPlace, endSeparator, notePaths, noteName, parseReply, placeEdits, type Edit, type Turn } from './prompt.ts'
 import { imagePicker, textPickers } from './settings.ts'
 import { ago, h } from './ui.ts'
 
@@ -23,7 +23,39 @@ window.api.ai.onChunk((id, text) => listeners.get(id)?.(text))
 
 const IMAGE = /\{\{image:\s*([^}]*)\}\}/g
 
+const ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.13-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.13a.5.5 0 0 1 .96 0l1.58 6.13a2 2 0 0 0 1.44 1.44l6.13 1.58a.5.5 0 0 1 0 .96l-6.13 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.13a.5.5 0 0 1-.96 0Z"/><path d="M20 3v4M22 5h-4"/></svg>'
+
+// The ribbon's AI button, lit while the sidebar is open, however it was opened or closed.
+export function aiButton(ai: { panel: HTMLElement; toggle(): void }) {
+  const b = h('button', { class: 'icon ai-toggle', innerHTML: ICON, title: 'Write with AI (Ctrl+J)', onclick: () => ai.toggle() })
+  const light = () => b.classList.toggle('on', !ai.panel.hidden)
+  new MutationObserver(light).observe(ai.panel, { attributes: true, attributeFilter: ['hidden'] })
+  light()
+  return b
+}
+
+// A chat clicked in the library, for the window its book opens in.
+const HANDED = 'open-chat'
+export function handChat(book: string, id: string) {
+  try {
+    localStorage.setItem(HANDED, JSON.stringify({ book, id }))
+  } catch {}
+}
+// The chat handed to this book's window, once.
+export function takeChat(book: string): string | null {
+  try {
+    const handed = JSON.parse(localStorage.getItem(HANDED) ?? 'null')
+    if (handed?.book !== book) return null
+    localStorage.removeItem(HANDED)
+    return handed.id
+  } catch {
+    return null
+  }
+}
+
 type Hooks = {
+  // Set in the library: the AI only answers, and the list has every book's chats. Opens a chat in its book.
+  library?: { openChat(book: string, id: string): void }
   // The editor the AI changes in place: the open note's. Null when no note is open.
   view(): EditorView | null
   // The open note.
@@ -48,7 +80,7 @@ type Note = (text: string, cls?: string) => void
 // changes the open note in place, or other notes and new ones by their path in the book. Point at
 // notes with [[links]] or their titles so it sees them. Each reply that changes something gets an
 // Undo button. Chats are saved with the book and can be reopened from History. Drag the left edge
-// to resize.
+// to resize. In the library (see Hooks) it opens on the list of chats.
 export function createAi(o: Hooks) {
   const { chats } = window.api.ai
   const files = window.api.files
@@ -59,7 +91,7 @@ export function createAi(o: Hooks) {
   let undo: Undo | null = null
 
   const log = h('div', { class: 'messages' })
-  const input = h('textarea', { placeholder: 'Ask AI to write or change anything. Type [[ to point at a note…' })
+  const input = h('textarea', { placeholder: o.library ? 'Ask AI anything…' : 'Ask AI to write or change anything. Type [[ to point at a note…' })
   const suggest = h('div', { class: 'suggest', hidden: true })
   const send = h('button', { class: 'primary', textContent: 'Send', title: 'Send (Enter)', onclick: () => run() })
   const stop = h('button', { textContent: 'Stop', hidden: true, onclick: () => job && ((stopped = true), window.api.ai.cancel(job)) })
@@ -76,7 +108,7 @@ export function createAi(o: Hooks) {
     list,
     suggest,
     input,
-    h('footer', {}, label('Text', ...textPickers()), label('Images', imagePicker()), stop, send)
+    h('footer', {}, label('Text', ...textPickers()), ...(o.library ? [] : [label('Images', imagePicker())]), stop, send)
   )
   resizable(panel, grip)
 
@@ -98,7 +130,7 @@ export function createAi(o: Hooks) {
     history.splice(0, history.length, ...turns)
     dropUndo()
     log.replaceChildren()
-    if (!turns.length) log.append(h('p', { class: 'muted', textContent: 'Ask for anything, like "write an opening scene in the rain", "make the second paragraph of [[Mira]] tenser" or "create a note Chapter 2/Arrival with an outline".' }))
+    if (!turns.length) log.append(h('p', { class: 'muted', textContent: o.library ? 'Ask for anything, like "give me five ideas for a heist novel". To change a book\'s notes, open the book and ask there.' : 'Ask for anything, like "write an opening scene in the rain", "make the second paragraph of [[Mira]] tenser" or "create a note Chapter 2/Arrival with an outline".' }))
     for (const t of turns) {
       const m = message(t.role, t.text)
       for (const n of t.notes ?? []) chip(m.foot, n)
@@ -109,12 +141,18 @@ export function createAi(o: Hooks) {
     if (!job) load(null, [])
   }
 
+  // Loads a saved chat, unless a reply is running or the chat is gone.
+  async function openSaved(id: string) {
+    const turns = await chats.get(id)
+    if (turns && !job) load(id, turns)
+  }
+
   async function showList() {
     const all = await chats.list()
     list.replaceChildren(...(all.length ? [] : [h('p', { class: 'muted', textContent: 'No saved chats yet.' })]))
     for (const c of all) {
       const row = h('div', { class: `chat${c.id === chatId ? ' active' : ''}` },
-        h('button', { onclick: async () => !job && load(c.id, (await chats.get(c.id)) ?? []) }, h('span', { textContent: c.title }), h('small', { textContent: ago(c.ts) })),
+        h('button', { onclick: () => !job && (o.library && c.book ? o.library.openChat(c.book, c.id) : openSaved(c.id)) }, h('span', { textContent: c.title }), h('small', { textContent: o.library ? `${chatPlace(c)} · ${ago(c.ts)}` : ago(c.ts) })),
         h('button', { class: 'icon', textContent: '×', title: 'Delete chat', onclick: async () => {
           await chats.remove(c.id)
           if (c.id === chatId) chatId = null // keeps the messages on screen; the next one saves them as a new chat
@@ -146,6 +184,7 @@ export function createAi(o: Hooks) {
 
   function show() {
     panel.hidden = false
+    if (o.library && !job) showList()
     input.focus()
   }
   function hide() {
@@ -181,6 +220,9 @@ export function createAi(o: Hooks) {
     input.focus()
   }
 
+  // In the library there are no notes to change.
+  const parse = (raw: string) => (o.library ? { ...parseReply(raw), edits: [] } : parseReply(raw))
+
   async function run() {
     const instruction = input.value.trim()
     if (job || !instruction) return
@@ -204,13 +246,13 @@ export function createAi(o: Hooks) {
     let raw = ''
     listeners.set(id, (text) => {
       raw += text
-      const p = parseReply(raw)
-      reply.body.textContent = p.reply || (p.edits.length || CHANGE.test(raw) ? 'Changing notes…' : '…')
+      const p = parse(raw)
+      reply.body.textContent = p.reply || (!o.library && CHANGE.test(raw) ? 'Changing notes…' : '…')
       log.scrollTop = log.scrollHeight
     })
     const error = await window.api.ai.generate(id, req)
     listeners.delete(id)
-    const p = parseReply(raw)
+    const p = parse(raw)
     const note: Note = (text, cls = '') => reply.foot.append(h('span', { class: cls, textContent: text }))
     const live = () => job === id && !stopped
     if (live() && !error && p.edits.length) await drawImages(id, p.edits, live, (text) => (reply.body.textContent = text), note)
@@ -218,7 +260,7 @@ export function createAi(o: Hooks) {
     if (error) note(error, 'error')
     if (job !== id) note('Stopped because you opened another note.')
     reply.el.classList.remove('pending')
-    const turn: Turn = { role: 'assistant', text: p.reply || '(changed notes)' }
+    const turn: Turn = { role: 'assistant', text: p.reply || (o.library ? '(no answer)' : '(changed notes)') }
     history.push(turn)
     if (job === id) {
       job = null
@@ -365,6 +407,8 @@ export function createAi(o: Hooks) {
   return {
     panel,
     show,
+    // Shows the sidebar with a saved chat.
+    open: (id: string) => (show(), openSaved(id)),
     toggle: () => (panel.hidden ? show() : hide()),
     extension: [
       added,

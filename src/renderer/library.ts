@@ -1,4 +1,5 @@
 import type { Book, Section } from './api.ts'
+import { aiButton, createAi, handChat, takeChat } from './ai.ts'
 import { openSettings, imagePicker } from './settings.ts'
 import { ago, ask, h, modal, showMenu } from './ui.ts'
 
@@ -138,10 +139,12 @@ function card(b: Book, covers: string[], reload: () => void, report: (e: string 
 
 // Main page: the books at the top, then each section's books, as grids of covers. Drag a book to
 // reorder it or move it into another section, and a section's header to move the section; click
-// the header to fold it. Plus "New book", "New section" and "Import".
-export async function showLibrary(root: HTMLElement): Promise<void> {
+// the header to fold it. Plus "New book", "New section" and "Import", and a ribbon with the AI
+// sidebar (every book's chats) and Settings.
+export async function showLibrary(app: HTMLElement): Promise<void> {
   document.title = 'Library'
-  root.className = 'library'
+  app.className = 'library-view'
+  const root = h('div', { class: 'library' })
   const covers = await api.books.covers()
   const shelves = h('div', { class: 'shelves' })
   const error = h('p', { class: 'error' })
@@ -380,12 +383,35 @@ export async function showLibrary(root: HTMLElement): Promise<void> {
             { label: 'Folder…', run: async () => report(await api.books.import(false)) },
             { label: '.zip file…', run: async () => report(await api.books.import(true)) }
           ])
-      }),
-      h('button', { class: 'icon', title: 'Settings', textContent: '⚙', onclick: () => openSettings() })
+      })
     ),
     error,
     shelves
   )
+
+  const ai = createAi({
+    library: {
+      async openChat(book, id) {
+        handChat(book, id)
+        const err = await api.books.open(book)
+        if (err) takeChat(book)
+        report(err)
+      }
+    },
+    view: () => null,
+    path: () => null,
+    tree: () => [],
+    open() {},
+    refresh() {},
+    deleted() {}
+  })
+  const settings = h('button', { class: 'icon', textContent: '⚙', title: 'Settings', onclick: () => openSettings() })
+  app.replaceChildren(h('aside', { class: 'ribbon' }, aiButton(ai), settings), root, ai.panel)
+  document.addEventListener('keydown', (k) => {
+    if (!(k.ctrlKey || k.metaKey) || k.altKey || k.shiftKey || k.key.toLowerCase() !== 'j') return
+    k.preventDefault()
+    ai.toggle()
+  })
   window.addEventListener('focus', reload)
   await reload()
 }

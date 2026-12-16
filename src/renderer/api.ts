@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { buildPrompt, mentioned, outline, SYSTEM, type AiRequest, type Turn } from './prompt.ts'
+import { buildPrompt, LIBRARY_SYSTEM, mentioned, outline, SYSTEM, type AiRequest, type Turn } from './prompt.ts'
 
 // Folders only organize notes: they carry `children` and have no text of their own.
 export type Entry = { path: string; name: string; folder: boolean; children?: Entry[] }
@@ -109,11 +109,11 @@ const chats = {
 }
 
 // Builds the prompt from the book (outline, the notes the chat points at, most recent first) and
-// streams the reply as chunks.
+// streams the reply as chunks. In the library there's only the chat.
 async function generate(id: string, req: AiRequest): Promise<string | null> {
   try {
     const book = await books.current()
-    if (!book) throw new Error('Window has no book')
+    if (!book) return await invoke('ai_generate', { id, prompt: buildPrompt({ ...req, book: null, outline: '', notes: [] }), system: LIBRARY_SYSTEM })
     const tree = await files.list()
     const pointed = [req.instruction, ...[...req.history].reverse()].flatMap((t) => (typeof t === 'string' ? mentioned(t, tree) : t.role === 'user' ? mentioned(t.text, tree) : (t.notes ?? [])))
     const notes = []

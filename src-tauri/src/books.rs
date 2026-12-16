@@ -174,8 +174,7 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
         tx.execute_batch("PRAGMA user_version = 1")?;
         tx.commit()?;
     }
-    // Chats used to always have a book, and no note: they get the first note they changed that's
-    // still there.
+    // Rebuilds chats without a note column; each gets the first note it changed that's still there.
     if db.prepare("SELECT note FROM chats LIMIT 0").is_err() {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(
@@ -184,7 +183,7 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
                 turns TEXT NOT NULL
             );
             INSERT INTO chats_by_id (id, book, note, title, ts, turns) SELECT c.id, c.book, (
-                SELECT n.value FROM json_each(c.turns) AS t, json_each(c.turns, t.fullkey || '.notes') AS n
+                SELECT n.value FROM json_each(iif(json_valid(c.turns), c.turns, '[]')) AS t, json_each(c.turns, t.fullkey || '.notes') AS n
                 WHERE EXISTS (SELECT 1 FROM entries WHERE book = c.book AND path = n.value) ORDER BY t.id, n.id LIMIT 1
             ), c.title, c.ts, c.turns FROM chats AS c;
             DROP TABLE chats;
@@ -637,7 +636,7 @@ mod tests {
                 INSERT INTO entries (book, path, text) VALUES ('b', 'Here.md', '');",
             )
             .unwrap();
-            for (id, ts, turns) in [("c1", 2, turns), ("c2", 1, asked)] {
+            for (id, ts, turns) in [("c1", 3, turns), ("c2", 2, asked), ("bad", 1, "")] {
                 db.execute("INSERT INTO chats (book, id, title, ts, turns) VALUES ('b', ?1, 'T', ?2, ?3)", params![id, ts, turns]).unwrap();
             }
         }
@@ -645,7 +644,7 @@ mod tests {
             let db = open_db(&file).unwrap();
             let all: Vec<_> = chats::list(&db, None).unwrap().into_iter().map(|c| (c.id, c.ts, c.book, c.note)).collect();
             let b = Some("b".to_string());
-            assert_eq!(all, [("c1".into(), 2, b.clone(), Some("Here.md".into())), ("c2".into(), 1, b, None)], "the first changed note that's still there");
+            assert_eq!(all, [("c1".into(), 3, b.clone(), Some("Here.md".into())), ("c2".into(), 2, b.clone(), None), ("bad".into(), 1, b, None)], "the first changed note that's still there");
             assert_eq!(chats::get(&db, "c1").unwrap(), serde_json::from_str(turns).unwrap());
             assert_eq!(chats::get(&db, "c2").unwrap(), serde_json::from_str(asked).unwrap());
         }

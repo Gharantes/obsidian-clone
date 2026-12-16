@@ -239,6 +239,7 @@ export function createAi(o: Hooks) {
     const sel = view?.state.selection.main
     const req = { instruction, history: [...history], path: open, doc: view?.state.doc.toString() ?? '', from: sel?.from ?? 0, to: sel?.to ?? 0 }
     history.push({ role: 'user', text: instruction })
+    save(path) // now, so the chat follows its note if that's renamed during the reply
 
     const id = (job = crypto.randomUUID())
     stopped = false

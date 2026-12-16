@@ -61,6 +61,11 @@ For each synced book, compared with the last time this computer synced it:
 | Changed | Changed | Keep both |
 | Not here | There | Download as a new book, at the top of the library |
 | Any | Gone | Becomes a local-only book; nothing is deleted |
+| Never uploaded | Not there | Upload |
+| Local-only copy of the same book | There | Same content: becomes synced. Different: the copy stays local-only as "Title (other version)", and the one from GitHub is added |
+
+The last row happens when a book is synced again after "Stop syncing". If the local-only copy is the one being marked,
+different content means "Keep both".
 
 **Keep both:** the version here keeps its place and is uploaded. The one from GitHub is added as a second book named
 "Title (other version)", which is synced too, so both computers end up with both.
@@ -73,14 +78,29 @@ started in the library belong to no book, so they stay too.
 **Open books** are skipped, both ways, with a message. Otherwise a download would change notes under the editor.
 
 **Deleting a synced book** removes it from GitHub first, and the confirmation says so. Other computers keep theirs as
-local-only. If GitHub can't be reached, the book isn't deleted.
+local-only.
+
+**Stop syncing and Delete** both check GitHub first:
+
+- If it has a version this computer hasn't downloaded, they stop and say to sync first, so the newest version isn't lost.
+- If GitHub can't be used (offline, expired token, missing repo), they offer to do it on this computer only. The book is
+  still on GitHub then, so a later Sync can bring it back, and the message says so.
+- They still work on a repo that has become public, since they take books off it.
+
+**Changing the repo in Settings** uploads the synced books to the new one at the next Sync. The old repo is left as it is.
 
 ## Safety
 
-- The app refuses a repo that isn't private, checked on every sync.
+- The app refuses to upload to or download from a repo that isn't private, checked on every sync.
+- A missing repo or release is an error that changes nothing. A book only counts as gone when the rest of the release can
+  be read. The exception is a repo this computer never synced with, where the app makes the release.
 - A new version is uploaded completely before the old one is removed, and a download replaces a book in one transaction.
   A failure at any point leaves a full copy on both sides.
-- If two computers upload the same book at once, GitHub ends up with two versions of it. The next sync keeps both.
+- Each upload records which version it replaced. A replaced version still on GitHub is left over from an interrupted
+  upload and is removed.
+- If two computers upload the same book at once, two versions replace the same one. The next sync keeps both: the one
+  uploaded first stays the book, on every computer.
+- Whether a book is open or was edited is checked again right before a download replaces it.
 - One book failing doesn't stop the others; each failure is reported with the book's title.
 - A book over 2 GiB fails with a message that says why.
 - The token is stored unencrypted in the app's settings file, like the API keys, and is sent only to GitHub.
@@ -98,6 +118,8 @@ local-only. If GitHub can't be reached, the book isn't deleted.
 
 - The zip is the one `export_zip` makes. It lacks the title, which has to be added for sync.
 - A synced book has the same id on every computer. Imports make a new id today.
+- A chat-only change counts as a change, so a download never overwrites chats.
+- A download keeps the notes' text exactly. Today's import can rewrite image embeds, which would make the book look edited.
 - "Changed" compares the book's content, not times, since notes have none. It can't depend on the zip's exact bytes, which
   may differ between app versions.
 - Exporting a big book shouldn't hold the app's database lock.
@@ -106,6 +128,6 @@ local-only. If GitHub can't be reached, the book isn't deleted.
 
 ## Checks
 
-- Rust tests for each row of the table above, for an interrupted upload, for two versions on GitHub, and for a book
-  surviving upload and download whole, chats included. They use a stand-in for GitHub, not the network.
+- Rust tests for each row of the table above, for an interrupted upload, for two versions on GitHub, for stopping or
+  deleting with a newer version on GitHub, for a missing release, and for a book surviving upload and download whole, chats included. They use a stand-in for GitHub, not the network.
 - By hand, with a real private repo and two separate libraries.

@@ -1,6 +1,6 @@
 # AI in the library, and chats in exports
 
-Status: waiting for approval
+Status: approved on 2026-12-16
 
 ## Why
 

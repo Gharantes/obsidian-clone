@@ -1,8 +1,8 @@
-use crate::books::now_ms;
+use crate::books::{now_ms, random};
 use crate::files::err;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -53,11 +53,57 @@ pub fn remove(db: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+// A chat as kept in exported books.
+#[derive(Deserialize)]
+struct Exported {
+    title: String,
+    ts: i64,
+    note: Option<String>,
+    turns: Vec<Turn>,
+}
+
+// Mirrors the renderer's Turn.
+#[derive(Serialize, Deserialize)]
+struct Turn {
+    role: Role,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Role {
+    User,
+    Assistant,
+}
+
+// A book's chats as JSON.
+pub fn export(db: &Connection, book: &str) -> Result<String, String> {
+    let mut stmt = db.prepare("SELECT title, ts, note, turns FROM chats WHERE book = ?1 ORDER BY ts").map_err(err)?;
+    let row = |r: &rusqlite::Row| {
+        let turns: Value = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default();
+        Ok(json!({ "title": r.get::<_, String>(0)?, "ts": r.get::<_, i64>(1)?, "note": r.get::<_, Option<String>>(2)?, "turns": turns }))
+    };
+    let all: Vec<Value> = stmt.query_map([book], row).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    Ok(Value::from(all).to_string())
+}
+
+// Adds exported chats to a book as new ones, skipping any that can't be read.
+pub fn import(db: &Connection, book: &str, json: &str) -> Result<(), String> {
+    let all: Vec<Value> = serde_json::from_str(json).unwrap_or_default();
+    for c in all.into_iter().filter_map(|c| serde_json::from_value::<Exported>(c).ok()) {
+        let id = format!("{:016x}", random(u64::MAX));
+        let turns = serde_json::to_string(&c.turns).map_err(err)?;
+        db.execute("INSERT INTO chats (id, book, note, title, ts, turns) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![id, book, c.note, c.title, c.ts, turns]).map_err(err)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::files::tests::test_db;
-    use serde_json::json;
 
     #[test]
     fn chats() {

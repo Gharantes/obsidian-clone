@@ -1,3 +1,4 @@
+use crate::chats;
 use crate::files::{bad_name, base_name, err, join_rel, parent_of};
 use crate::images;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -9,6 +10,8 @@ use zip::write::SimpleFileOptions;
 
 // Cover settings file in exported zips; the import reads it back.
 const META: &str = ".book.json";
+// The book's AI chats in exported zips.
+const CHATS: &str = ".chats.json";
 // Folder that holds a book's images in exported zips.
 const ATTACHMENTS: &str = "attachments";
 
@@ -384,11 +387,12 @@ fn read_meta(meta: &str) -> Meta {
     Meta { color: get("color"), cover: get("cover"), summary: get("summary"), tags }
 }
 
-// Creates a book from imported entries, adding any missing parent folders. Returns its id.
+// Creates a book from imported entries and chats (the text of CHATS), adding any missing parent
+// folders. Returns its id.
 // Images keep the folder they were in (see attachments_folder), and folders under attachments/
 // become image folders rather than notes' folders. Embeds that name an image without its folder
 // (as in Obsidian) are pointed at its path.
-fn import(db: &Connection, title: &str, Meta { color, cover, summary, tags }: Meta, entries: Entries, imgs: Images) -> Result<String, String> {
+fn import(db: &Connection, title: &str, Meta { color, cover, summary, tags }: Meta, entries: Entries, imgs: Images, chats: &str) -> Result<String, String> {
     let tx = db.unchecked_transaction().map_err(err)?;
     let id = create(&tx, title, color.as_deref())?;
     set_summary(&tx, &id, summary.as_deref().unwrap_or(""))?;
@@ -422,6 +426,7 @@ fn import(db: &Connection, title: &str, Meta { color, cover, summary, tags }: Me
     }
     drop(add);
     images::resolve_names(&tx, &id)?;
+    chats::import(&tx, &id, chats)?;
     tx.commit().map_err(err)?;
     Ok(id)
 }
@@ -452,14 +457,15 @@ pub fn import_folder(db: &Connection, dir: &Path) -> Result<String, String> {
     let (mut entries, mut imgs) = (Vec::new(), Vec::new());
     walk(dir, "", &mut entries, &mut imgs).map_err(err)?;
     let meta = read_meta(&fs::read_to_string(dir.join(META)).unwrap_or_default());
+    let chats = fs::read_to_string(dir.join(CHATS)).unwrap_or_default();
     let title = dir.file_name().map_or("Imported".into(), |n| n.to_string_lossy());
-    import(db, &title, meta, entries, imgs)
+    import(db, &title, meta, entries, imgs, &chats)
 }
 
 // Same as import_folder for a .zip (e.g. one made by export_zip).
 pub fn import_zip(db: &Connection, file: &Path) -> Result<String, String> {
     let mut zip = zip::ZipArchive::new(File::open(file).map_err(err)?).map_err(err)?;
-    let (mut entries, mut imgs, mut meta) = (Vec::new(), Vec::new(), Meta::default());
+    let (mut entries, mut imgs, mut meta, mut chats) = (Vec::new(), Vec::new(), Meta::default(), String::new());
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).map_err(err)?;
         let Some(name) = f.enclosed_name() else { continue };
@@ -467,6 +473,8 @@ pub fn import_zip(db: &Connection, file: &Path) -> Result<String, String> {
         let mut text = String::new();
         if path == META {
             meta = f.read_to_string(&mut text).map_or_else(|_| Meta::default(), |_| read_meta(&text));
+        } else if path == CHATS {
+            chats = f.read_to_string(&mut text).map_or_else(|_| String::new(), |_| text);
         } else if path.is_empty() || path.split('/').any(|p| p.starts_with('.')) {
             continue;
         } else if f.is_dir() {
@@ -480,11 +488,11 @@ pub fn import_zip(db: &Connection, file: &Path) -> Result<String, String> {
         }
     }
     let title = file.file_stem().map_or("Imported".into(), |n| n.to_string_lossy());
-    import(db, &title, meta, entries, imgs)
+    import(db, &title, meta, entries, imgs, &chats)
 }
 
 // Writes a book as a .zip of its folders, .md notes and attachments/ images, plus its cover and
-// summary and tags in .book.json.
+// summary and tags in .book.json and its AI chats in .chats.json.
 pub fn export_zip(db: &Connection, id: &str, file: &Path) -> Result<(), String> {
     let Book { color, cover, summary, tags, .. } = get(db, id)?;
     let mut stmt = db.prepare("SELECT path, text FROM entries WHERE book = ?1 ORDER BY path").map_err(err)?;
@@ -494,6 +502,8 @@ pub fn export_zip(db: &Connection, id: &str, file: &Path) -> Result<(), String> 
     let opts = SimpleFileOptions::default();
     zip.start_file(META, opts).map_err(err)?;
     zip.write_all(serde_json::json!({ "color": color, "cover": cover, "summary": summary, "tags": tags }).to_string().as_bytes()).map_err(err)?;
+    zip.start_file(CHATS, opts).map_err(err)?;
+    zip.write_all(chats::export(db, id)?.as_bytes()).map_err(err)?;
     // Image folders as attachments/ subfolders, so empty ones are kept too.
     for folder in images::list(db, id)?.folders {
         zip.add_directory(format!("{ATTACHMENTS}/{folder}"), opts).map_err(err)?;
@@ -523,7 +533,6 @@ pub fn export_zip(db: &Connection, id: &str, file: &Path) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chats;
     use crate::files::{self, tests::test_db};
 
     fn temp_dir() -> std::path::PathBuf {
@@ -677,5 +686,40 @@ mod tests {
         assert_eq!(images::all(db, &copy).unwrap(), images::all(db, &id).unwrap(), "round-trips images");
         assert_eq!(images::list(db, &copy).unwrap(), images::list(db, &id).unwrap(), "and their folders");
         assert_eq!(list(db).unwrap().into_iter().find(|b| b.id == copy).unwrap().cover.as_deref(), Some("Part 1/Map.png"));
+    }
+
+    #[test]
+    fn chats_are_exported() {
+        let db = &test_db();
+        let turns = serde_json::json!([{ "role": "user", "text": "hi" }, { "role": "assistant", "text": "ok", "notes": ["A.md"] }]);
+        files::write(db, "b", "A.md", "").unwrap();
+        chats::save(db, Some("b"), "c", Some("A.md"), "Hi", &turns).unwrap();
+        chats::save(db, None, "free", None, "Ideas", &turns).unwrap();
+        chats::save(db, Some("b"), "odd", None, "Odd", &serde_json::json!([{ "role": "robot" }])).unwrap();
+        let zip = temp_dir().join("Book.zip");
+        export_zip(db, "b", &zip).unwrap();
+        let was = chats::list(db, Some("b")).unwrap().into_iter().find(|c| c.id == "c").unwrap();
+        for _ in 0..2 {
+            let copy = import_zip(db, &zip).unwrap();
+            let got = chats::list(db, Some(&copy)).unwrap();
+            assert_eq!(got.len(), 1, "only the book's readable chats");
+            assert_eq!((&got[0].title, got[0].ts, &got[0].note), (&was.title, was.ts, &was.note));
+            assert_ne!(got[0].id, was.id);
+            assert_eq!(chats::get(db, &got[0].id).unwrap(), Some(turns.clone()));
+        }
+        assert_eq!(chats::list(db, Some("b")).unwrap().len(), 2, "the original keeps its chats");
+    }
+
+    #[test]
+    fn damaged_chats_are_skipped() {
+        let db = &test_db();
+        let dir = temp_dir();
+        let chats_in = |json: &str| {
+            fs::write(dir.join(".chats.json"), json).unwrap();
+            chats::list(db, Some(&import_folder(db, &dir).unwrap())).unwrap().len()
+        };
+        assert_eq!(chats_in("not json"), 0);
+        let some_good = r#"[{"title":"Good","ts":1,"note":null,"turns":[{"role":"user","text":"hi"}]},{"title":"No turns","ts":1},{"title":"Bad","ts":1,"turns":[{"role":"robot"}]}]"#;
+        assert_eq!(chats_in(some_good), 1);
     }
 }

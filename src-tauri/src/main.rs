@@ -303,24 +303,28 @@ fn fs_create(state: AppState, window: WebviewWindow, folder: bool, parent: Optio
     in_book(&state, &window, |db, b| files::create_entry(db, b, parent.as_deref().unwrap_or(""), folder))?
 }
 
+// The window's book's chats; every chat in the library.
 #[tauri::command]
 fn chat_list(state: AppState, window: WebviewWindow) -> Result<Vec<chats::Chat>, String> {
-    in_book(&state, &window, chats::list)?
+    let st = state.lock().unwrap();
+    chats::list(&st.db, st.book_of(window.label()).ok().as_deref())
 }
 
 #[tauri::command]
-fn chat_get(state: AppState, window: WebviewWindow, id: String) -> Result<Option<Value>, String> {
-    in_book(&state, &window, |db, b| chats::get(db, b, &id))?
+fn chat_get(state: AppState, id: String) -> Result<Option<Value>, String> {
+    chats::get(&state.lock().unwrap().db, &id)
+}
+
+// A new chat belongs to the window's book, or to none in the library.
+#[tauri::command]
+fn chat_save(state: AppState, window: WebviewWindow, id: String, title: String, turns: Value, note: Option<String>) -> Result<(), String> {
+    let st = state.lock().unwrap();
+    chats::save(&st.db, st.book_of(window.label()).ok().as_deref(), &id, note.as_deref(), &title, &turns)
 }
 
 #[tauri::command]
-fn chat_save(state: AppState, window: WebviewWindow, id: String, title: String, turns: Value) -> Result<(), String> {
-    in_book(&state, &window, |db, b| chats::save(db, b, &id, &title, &turns))?
-}
-
-#[tauri::command]
-fn chat_remove(state: AppState, window: WebviewWindow, id: String) -> Result<(), String> {
-    in_book(&state, &window, |db, b| chats::remove(db, b, &id))?
+fn chat_remove(state: AppState, id: String) -> Result<(), String> {
+    chats::remove(&state.lock().unwrap().db, &id)
 }
 
 // --- Settings ---

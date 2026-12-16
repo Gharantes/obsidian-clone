@@ -89,10 +89,11 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
         CREATE TABLE IF NOT EXISTS image_folders (
             book TEXT NOT NULL REFERENCES books ON DELETE CASCADE, path TEXT NOT NULL, PRIMARY KEY (book, path)
         );
-        -- AI chats; `turns` is the JSON list of messages.
+        -- AI chats; `turns` is the JSON list of messages, `note` the one open when the chat started.
+        -- Chats started in the library have no book.
         CREATE TABLE IF NOT EXISTS chats (
-            book TEXT NOT NULL REFERENCES books ON DELETE CASCADE, id TEXT NOT NULL, title TEXT NOT NULL, ts INTEGER NOT NULL,
-            turns TEXT NOT NULL, PRIMARY KEY (book, id)
+            id TEXT PRIMARY KEY, book TEXT REFERENCES books ON DELETE CASCADE, note TEXT, title TEXT NOT NULL, ts INTEGER NOT NULL,
+            turns TEXT NOT NULL
         );",
     )?;
     // Databases made before covers lack the column.
@@ -168,6 +169,24 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
             }
         }
         tx.execute_batch("PRAGMA user_version = 1")?;
+        tx.commit()?;
+    }
+    // Chats used to always have a book, and no note: they get the first note they changed that's
+    // still there.
+    if db.prepare("SELECT note FROM chats LIMIT 0").is_err() {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE chats_by_id (
+                id TEXT PRIMARY KEY, book TEXT REFERENCES books ON DELETE CASCADE, note TEXT, title TEXT NOT NULL, ts INTEGER NOT NULL,
+                turns TEXT NOT NULL
+            );
+            INSERT INTO chats_by_id (id, book, note, title, ts, turns) SELECT c.id, c.book, (
+                SELECT n.value FROM json_each(c.turns) AS t, json_each(c.turns, t.fullkey || '.notes') AS n
+                WHERE EXISTS (SELECT 1 FROM entries WHERE book = c.book AND path = n.value) ORDER BY t.id, n.id LIMIT 1
+            ), c.title, c.ts, c.turns FROM chats AS c;
+            DROP TABLE chats;
+            ALTER TABLE chats_by_id RENAME TO chats;",
+        )?;
         tx.commit()?;
     }
     // Scaled-down copies of images, made when first shown (see images::thumb); NULL data means the
@@ -504,6 +523,7 @@ pub fn export_zip(db: &Connection, id: &str, file: &Path) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chats;
     use crate::files::{self, tests::test_db};
 
     fn temp_dir() -> std::path::PathBuf {
@@ -589,6 +609,37 @@ mod tests {
         files::write(&db, "b", "A/A.md", "").unwrap();
         drop(db);
         assert!(files::read(&open_db(&file).unwrap(), "b", "A/A.md").is_ok());
+    }
+
+    #[test]
+    fn old_chats_get_a_note() {
+        let file = temp_dir().join("db.sqlite");
+        let turns = r#"[{"role":"user","text":"hi"},{"role":"assistant","text":"ok","notes":["Gone.md","Here.md"]}]"#;
+        let asked = r#"[{"role":"user","text":"hi"}]"#;
+        {
+            let db = open_db(&file).unwrap();
+            db.execute_batch(
+                "DROP TABLE chats;
+                CREATE TABLE chats (
+                    book TEXT NOT NULL REFERENCES books ON DELETE CASCADE, id TEXT NOT NULL, title TEXT NOT NULL, ts INTEGER NOT NULL,
+                    turns TEXT NOT NULL, PRIMARY KEY (book, id)
+                );
+                INSERT INTO books (id, title, color, ts) VALUES ('b', 'Book', '#000', 0);
+                INSERT INTO entries (book, path, text) VALUES ('b', 'Here.md', '');",
+            )
+            .unwrap();
+            for (id, ts, turns) in [("c1", 2, turns), ("c2", 1, asked)] {
+                db.execute("INSERT INTO chats (book, id, title, ts, turns) VALUES ('b', ?1, 'T', ?2, ?3)", params![id, ts, turns]).unwrap();
+            }
+        }
+        for _ in 0..2 {
+            let db = open_db(&file).unwrap();
+            let all: Vec<_> = chats::list(&db, None).unwrap().into_iter().map(|c| (c.id, c.ts, c.book, c.note)).collect();
+            let b = Some("b".to_string());
+            assert_eq!(all, [("c1".into(), 2, b.clone(), Some("Here.md".into())), ("c2".into(), 1, b, None)], "the first changed note that's still there");
+            assert_eq!(chats::get(&db, "c1").unwrap(), serde_json::from_str(turns).unwrap());
+            assert_eq!(chats::get(&db, "c2").unwrap(), serde_json::from_str(asked).unwrap());
+        }
     }
 
     #[test]

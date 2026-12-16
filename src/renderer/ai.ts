@@ -133,9 +133,9 @@ export function createAi(o: Hooks) {
     past.classList.remove('on')
   }
 
-  const save = () => {
+  const save = (note: string | null) => {
     chatId ??= crypto.randomUUID()
-    return chats.save(chatId, history[0].text.slice(0, 80), history)
+    return chats.save(chatId, history[0].text.slice(0, 80), history, note)
   }
 
   function setBusy(busy: boolean) {
@@ -228,7 +228,7 @@ export function createAi(o: Hooks) {
         if (notes.length) turn.notes = notes
       }
     }
-    save()
+    save(path)
   }
 
   // Replaces each {{image: …}} with an embed of a generated picture, one at a time.

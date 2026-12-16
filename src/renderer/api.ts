@@ -96,11 +96,15 @@ const files = {
   remove: (path: string): Promise<void> => invoke('fs_remove', { path })
 }
 
-// The book's AI chats, most recent first.
+// An AI chat. `note`: the one open when it started. `book`: null when it started in the library.
+export type Chat = { id: string; title: string; ts: number; note: string | null; book: string | null; bookTitle: string | null }
+
+// The book's AI chats (in the library: every chat), most recent first.
 const chats = {
-  list: (): Promise<{ id: string; title: string; ts: number }[]> => invoke('chat_list'),
+  list: (): Promise<Chat[]> => invoke('chat_list'),
   get: (id: string): Promise<Turn[] | null> => invoke('chat_get', { id }),
-  save: (id: string, title: string, turns: Turn[]): Promise<void> => invoke('chat_save', { id, title, turns }),
+  // `note` is only used the first time a chat is saved.
+  save: (id: string, title: string, turns: Turn[], note: string | null): Promise<void> => invoke('chat_save', { id, title, turns, note }),
   remove: (id: string): Promise<void> => invoke('chat_remove', { id })
 }
 

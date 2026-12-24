@@ -89,7 +89,11 @@ export function generateCover(b: { id: string; title: string }): Promise<void> {
   })
 }
 
-function card(b: Book, covers: string[], reload: () => void, report: (e: string | null) => void, connected: () => boolean): HTMLElement {
+// The library's views; a button in its header goes through them in this order.
+const VIEWS = ['grid', 'table', 'list']
+
+// A book in the grid or list, or, given its section's name, as a row of the table.
+function card(b: Book, covers: string[], reload: () => void, report: (e: string | null) => void, connected: () => boolean, section?: string): HTMLElement {
   const cover = h('div', { class: 'cover' }, h('span', { textContent: b.title }))
   cover.style.setProperty('--cover', b.color)
   if (b.cover) {
@@ -97,7 +101,9 @@ function card(b: Book, covers: string[], reload: () => void, report: (e: string 
     cover.style.setProperty('--image', `url("${api.images.thumb(b.id, b.cover)}")`)
   }
   const meta = `${b.notes} note${b.notes === 1 ? '' : 's'} · ${ago(b.ts)}`
-  const el = h('div', { class: 'book', tabIndex: 0 }, cover, h('b', { textContent: b.title }), h('small', { textContent: meta }))
+  const el: HTMLElement = section === undefined
+    ? h('div', { class: 'book', tabIndex: 0 }, cover, h('b', { textContent: b.title }), h('small', { textContent: meta }))
+    : h('tr', { tabIndex: 0 }, ...[b.title, section, String(b.notes), ago(b.ts)].map((textContent) => h('td', { textContent })))
   if (b.synced) el.lastElementChild!.append(h('span', { textContent: ' · ⟳', title: 'Synced with your other computers' }))
   const open = async () => report(await api.books.open(b.id))
   el.onclick = open
@@ -144,7 +150,8 @@ function card(b: Book, covers: string[], reload: () => void, report: (e: string 
 
 // Main page: the books at the top, then each section's books, as grids of covers. Drag a book to
 // reorder it or move it into another section, and a section's header to move the section; click
-// the header to fold it. Plus "New book", "New section" and "Import", and a ribbon with the AI
+// the header to fold it. The books also show as a list, which works the same, or as a table, where
+// the section is a column and nothing drags. Plus "New book", "New section" and "Import", and a ribbon with the AI
 // sidebar (every book's chats) and Settings.
 export async function showLibrary(app: HTMLElement): Promise<void> {
   document.title = 'Library'
@@ -158,6 +165,8 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
   let books: Book[] = []
   let connected = false
   let sections: Section[] = []
+  const saved = localStorage.getItem('library-view') ?? ''
+  root.dataset.view = VIEWS.includes(saved) ? saved : 'grid'
 
   // Dragging moves the book or section among the others as it goes; dropping saves where it
   // landed, Esc puts it back. It follows the pointer by hand rather than with the browser's drag
@@ -190,7 +199,7 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
       ghost.classList.add('ghost')
       ghost.removeAttribute('data-id')
       ghost.style.width = `${r.width}px`
-      document.body.append(ghost)
+      root.append(ghost) // where the view's styles reach it
       el.classList.add('dragging')
       root.classList.add('grabbing')
       frame = requestAnimationFrame(edgeScroll)
@@ -250,7 +259,7 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
       if (target && shelves.contains(target)) {
         if (target === el) return
         const t = target.getBoundingClientRect()
-        const after = x > t.left + t.width / 2
+        const after = root.dataset.view === 'list' ? y > t.top + t.height / 2 : x > t.left + t.width / 2
         if (after ? target.nextElementSibling !== el : target.previousElementSibling !== el) target[after ? 'after' : 'before'](el)
         return
       }
@@ -355,9 +364,22 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     return [el]
   }
 
+  // Every book as a row, in the order the shelves have them, folded sections' too.
+  const table = (q: string): HTMLElement[] => {
+    const rows = [null, ...sections].flatMap((s) =>
+      books
+        .filter((b) => b.section === (s?.id ?? null) && b.title.toLowerCase().includes(q))
+        .map((b) => card(b, covers, reload, report, () => connected, s?.title ?? ''))
+    )
+    if (q && !rows.length) return []
+    const add = h('tr', {}, h('td', { colSpan: 4 }, h('button', { textContent: '+ New book', onclick: () => newBook(covers) })))
+    const head = h('tr', {}, ...['Book', 'Section', 'Notes', 'Opened'].map((textContent) => h('th', { textContent, scope: 'col' })))
+    return [h('table', {}, h('thead', {}, head), h('tbody', {}, ...(q ? [] : [add]), ...rows))]
+  }
+
   const render = () => {
     const q = search.value.trim().toLowerCase()
-    shelves.replaceChildren(...shelf(null, q), ...sections.flatMap((s) => shelf(s, q)))
+    shelves.replaceChildren(...(root.dataset.view === 'table' ? table(q) : [null, ...sections].flatMap((s) => shelf(s, q))))
     if (q && !shelves.childElementCount) shelves.append(h('p', { class: 'muted', textContent: 'No books match.' }))
   }
   // What the shelves were last drawn from: reloads that change nothing (each time the window gets
@@ -373,6 +395,15 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     render()
   }
   search.oninput = render
+  const view = h('button', { title: 'Switch between grid, table and list' })
+  const label = () => (view.textContent = `View: ${root.dataset.view}`)
+  view.onclick = () => {
+    const next = VIEWS[(VIEWS.indexOf(root.dataset.view!) + 1) % VIEWS.length]
+    localStorage.setItem('library-view', (root.dataset.view = next))
+    label()
+    render()
+  }
+  label()
   const sync = syncStatus(() => reload(), (yes) => (connected = yes))
 
   root.replaceChildren(
@@ -380,7 +411,9 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
       h('h1', { textContent: 'Library' }),
       search,
       sync.line,
+      view,
       h('button', {
+        class: 'new-section',
         textContent: 'New section',
         onclick: () => ask('New section', { placeholder: 'Section name', ok: 'Create', check: (v) => api.sections.create(v) }).then(reload)
       }),

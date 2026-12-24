@@ -2,7 +2,7 @@
 
 A clone of [Obsidian](https://obsidian.md), the Markdown knowledge base app, shaped around writing books.
 
-- **Library**: the main page is a grid of books. Create a book (title + cover color), or *Import…* a folder or `.zip`
+- **Library**: the main page is a grid of books; the *View* button switches it to a table or a list. Create a book (title + cover color), or *Import…* a folder or `.zip`
   of Markdown notes. Books live in one SQLite database (`library.db` in the app's config folder), not in folders.
 - **Books**: notes are organized in folders, which only group notes: click one to expand or collapse it. Right-click
   a folder → *New note* / *New folder* to add inside it; drag items to move them. Right-click a book → *Export as .zip* (or use Settings → *Export*) to get it as folders of `.md` files.

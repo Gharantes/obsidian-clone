@@ -8,7 +8,7 @@ use crate::books;
 use crate::files::err;
 use crate::library_doc::{self, Library};
 use crate::sync_remote::{Remote, KEY_REFUSED, OFFLINE};
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::collections::{BTreeSet, HashSet};

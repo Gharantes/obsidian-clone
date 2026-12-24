@@ -13,11 +13,12 @@ mod reddit;
 mod settings;
 mod sync;
 mod sync_remote;
+mod sync_run;
 
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use settings::Settings;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, UriSchemeResponder, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -32,6 +33,8 @@ struct App {
     settings: Settings,
     // Window label -> the book it shows (None = the library).
     windows: HashMap<String, Option<String>>,
+    // Books being replaced by a sync, which can't be opened or deleted meanwhile.
+    claimed: HashSet<String>,
     next_window: u32,
     jobs: HashMap<String, CancellationToken>,
     quitting: bool,
@@ -65,6 +68,9 @@ fn create_window(app: &AppHandle, book: Option<String>) -> Result<(), String> {
     let label = {
         let state = app.state::<Mutex<App>>();
         let mut st = state.lock().unwrap();
+        if book.as_ref().is_some_and(|b| st.claimed.contains(b)) {
+            return Err(sync_run::CLAIMED.into());
+        }
         st.next_window += 1;
         let label = format!("w{}", st.next_window);
         st.attach(&label, book);
@@ -93,6 +99,9 @@ fn open_book(app: &AppHandle, window: &WebviewWindow, id: String, new_window: bo
         let mut st = state.lock().unwrap();
         if let Err(e) = books::title(&st.db, &id) {
             return Some(e);
+        }
+        if st.claimed.contains(&id) {
+            return Some(sync_run::CLAIMED.into());
         }
         let other = st.window_with(&id);
         match &other {
@@ -173,6 +182,7 @@ async fn book_export(app: AppHandle, window: WebviewWindow, id: String) -> Optio
 async fn book_close(app: AppHandle, window: WebviewWindow) {
     app.state::<Mutex<App>>().lock().unwrap().attach(window.label(), None);
     reload(&window);
+    sync_run::request(&app);
 }
 
 // The window's book, or None for the library.
@@ -247,6 +257,9 @@ fn book_remove(state: AppState, id: String) -> Option<String> {
     let st = state.lock().unwrap();
     if st.window_with(&id).is_some() {
         return Some("Close the book first".into());
+    }
+    if st.claimed.contains(&id) {
+        return Some(sync_run::CLAIMED.into());
     }
     books::remove(&st.db, &id).err()
 }
@@ -339,6 +352,9 @@ fn public_settings(st: &App) -> Settings {
         if !key.is_empty() {
             *key = MASK.into();
         }
+    }
+    if s.sync.device.is_empty() {
+        s.sync.device = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Computer".into());
     }
     s
 }
@@ -638,7 +654,8 @@ fn main() {
             chat_list, chat_get, chat_save, chat_remove,
             settings_get, settings_set,
             ai_generate, ai_cancel, ai_detect_claude, ai_models, ai_test, image_list, image_import, image_drop, image_import_pixiv, image_import_reddit, image_remove, image_move, image_folder_create, image_folder_move, image_folder_remove, image_rename, image_save,
-            image_generate
+            image_generate,
+            sync_run::sync_status, sync_run::sync_now, sync_run::sync_connect, sync_run::sync_devices, sync_run::sync_add_device, sync_run::sync_remove_device, sync_run::sync_update_book
         ])
         // Serves book images at img://localhost/<book id>%2F<image path>, and their thumbnails with
         // ?thumb (see api.images in the renderer); serve_images answers.
@@ -666,13 +683,16 @@ fn main() {
             }
             let reopen = books::open_ids(&db)?;
             let settings = settings::load_settings(&dir.join("settings.json"));
-            app.manage(Mutex::new(App { dir, home, db, settings, windows: HashMap::new(), next_window: 0, jobs: HashMap::new(), quitting: false }));
+            app.manage(Mutex::new(App { dir, home, db, settings, windows: HashMap::new(), claimed: HashSet::new(), next_window: 0, jobs: HashMap::new(), quitting: false }));
+            app.manage(sync_run::Syncer::default());
             if reopen.is_empty() {
                 create_window(app.handle(), None)?;
             }
             for id in reopen {
                 create_window(app.handle(), Some(id))?;
             }
+            // After the windows, so the books they show count as open.
+            sync_run::request(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -683,14 +703,20 @@ fn main() {
                 // Keep the flag on quit or when the last window closes, so the next launch reopens it.
                 if let Some(id) = book.filter(|_| !st.quitting && !st.windows.is_empty()) {
                     let _ = books::set_open(&st.db, &id, false);
+                    drop(st);
+                    sync_run::request(window.app_handle());
                 }
             }
         })
         .build(tauri::generate_context!())
         .expect("error while building the app");
     app.run(|app, event| {
-        if let RunEvent::ExitRequested { .. } = event {
+        if let RunEvent::ExitRequested { code, api, .. } = event {
             app.state::<Mutex<App>>().lock().unwrap().quitting = true;
+            // Without a code it's the last window closing; a restart for an update isn't held up.
+            if code.is_none() && sync_run::finish_before_quitting(app) {
+                api.prevent_exit();
+            }
         }
     });
 }

@@ -11,6 +11,8 @@ mod library_doc;
 mod pixiv;
 mod reddit;
 mod settings;
+mod sync;
+mod sync_remote;
 
 use rusqlite::Connection;
 use serde_json::{json, Value};

@@ -7,6 +7,7 @@ mod books;
 mod chats;
 mod files;
 mod images;
+mod library_doc;
 mod pixiv;
 mod reddit;
 mod settings;

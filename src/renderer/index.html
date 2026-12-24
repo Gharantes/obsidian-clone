@@ -78,6 +78,10 @@
       .book.add .cover::before { display: none; }
       .book.add .cover span { font-family: system-ui, sans-serif; font-size: 44px; font-weight: 300; text-shadow: none; }
       .book.add:hover .cover { border-color: var(--accent); color: var(--accent); }
+      .views { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+      .views button { display: flex; align-items: center; padding: 7px 10px; border: 0; border-radius: 0; color: var(--muted); }
+      .views button + button { border-left: 1px solid var(--line); }
+      .views button[aria-pressed=true] { background: var(--active); color: var(--fg); }
       /* List view: each book a full-width card, its cover at the left. */
       [data-view=list] .grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
       [data-view=list] .book { display: grid; grid-template-columns: 64px minmax(0, 1fr); column-gap: 16px; padding: 10px; box-sizing: border-box; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; }
@@ -86,8 +90,7 @@
       [data-view=list] .book:not(.add) .cover span { display: none; }
       [data-view=list] .book b { margin: 0; align-self: end; font-size: 16px; }
       [data-view=list] .book.add b { grid-row: 1 / 3; align-self: center; }
-      /* Table view: a row per book. A new section would have no row to show it. */
-      [data-view=table] .new-section { display: none; }
+      /* Table view: a row per book. */
       .shelves table { width: 100%; border-collapse: collapse; }
       .shelves :is(th, td) { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
       .shelves :is(th, td:not(:first-child)) { color: var(--muted); }

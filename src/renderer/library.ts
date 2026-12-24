@@ -1,5 +1,6 @@
 import type { Book, Section } from './api.ts'
 import { aiButton, createAi, handChat, takeChat } from './ai.ts'
+import { GRID } from './assets.ts'
 import { openSettings, imagePicker } from './settings.ts'
 import { syncStatus } from './sync.ts'
 import { ago, ask, h, modal, showMenu } from './ui.ts'
@@ -89,8 +90,12 @@ export function generateCover(b: { id: string; title: string }): Promise<void> {
   })
 }
 
-// The library's views; a button in its header goes through them in this order.
-const VIEWS = ['grid', 'table', 'list']
+// The library's views and their icons, in the order of the buttons in its header.
+const VIEWS: Record<string, string> = {
+  grid: GRID,
+  table: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M12 3v18"/></svg>',
+  list: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="13" width="18" height="7" rx="1"/><path d="M8 4v7M8 13v7"/></svg>'
+}
 
 // A book in the grid or list, or, given its section's name, as a row of the table.
 function card(b: Book, covers: string[], reload: () => void, report: (e: string | null) => void, connected: () => boolean, section?: string): HTMLElement {
@@ -166,7 +171,7 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
   let connected = false
   let sections: Section[] = []
   const saved = localStorage.getItem('library-view') ?? ''
-  root.dataset.view = VIEWS.includes(saved) ? saved : 'grid'
+  root.dataset.view = Object.hasOwn(VIEWS, saved) ? saved : 'grid'
 
   // Dragging moves the book or section among the others as it goes; dropping saves where it
   // landed, Esc puts it back. It follows the pointer by hand rather than with the browser's drag
@@ -395,15 +400,16 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     render()
   }
   search.oninput = render
-  const view = h('button', { title: 'Switch between grid, table and list' })
-  const label = () => (view.textContent = `View: ${root.dataset.view}`)
-  view.onclick = () => {
-    const next = VIEWS[(VIEWS.indexOf(root.dataset.view!) + 1) % VIEWS.length]
-    localStorage.setItem('library-view', (root.dataset.view = next))
-    label()
-    render()
-  }
-  label()
+  const views = h('div', { class: 'views', role: 'group', ariaLabel: 'View' }, ...Object.entries(VIEWS).map(([name, icon]) => {
+    const title = `${name[0].toUpperCase()}${name.slice(1)} view`
+    const b = h('button', { innerHTML: icon, title, ariaLabel: title, ariaPressed: String(name === root.dataset.view) })
+    b.onclick = () => {
+      localStorage.setItem('library-view', (root.dataset.view = name))
+      for (const other of views.children) other.ariaPressed = String(other === b)
+      render()
+    }
+    return b
+  }))
   const sync = syncStatus(() => reload(), (yes) => (connected = yes))
 
   root.replaceChildren(
@@ -411,9 +417,8 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
       h('h1', { textContent: 'Library' }),
       search,
       sync.line,
-      view,
+      views,
       h('button', {
-        class: 'new-section',
         textContent: 'New section',
         onclick: () => ask('New section', { placeholder: 'Section name', ok: 'Create', check: (v) => api.sections.create(v) }).then(reload)
       }),

@@ -137,9 +137,10 @@ pub fn set_state(db: &Connection, key: &str, value: &str) -> Result<(), String> 
     Ok(())
 }
 
-// Notes what a book was when this device and the service last agreed.
+// Notes what a book was when this device and the service last agreed, which settles anything sent.
 fn record(db: &Connection, book: &str, version: &str, hash: &str) -> Result<(), String> {
     db.execute("INSERT OR REPLACE INTO sync_books (book, version, hash) VALUES (?1, ?2, ?3)", [book, version, hash]).map_err(err)?;
+    db.execute("DELETE FROM sync_sending WHERE book = ?1", [book]).map_err(err)?;
     Ok(())
 }
 
@@ -177,7 +178,7 @@ pub fn run(db: &Connection, remote: &dyn Remote, host: &dyn Host, cache: &Path, 
     // What was synced with one service says nothing about another.
     if state(db, "address")?.as_deref() != Some(address) {
         let tx = immediate(db)?;
-        tx.execute_batch("DELETE FROM sync_books; DELETE FROM sync_parts; DELETE FROM sync_state;").map_err(err)?;
+        tx.execute_batch("DELETE FROM sync_books; DELETE FROM sync_parts; DELETE FROM sync_sending; DELETE FROM sync_state;").map_err(err)?;
         set_state(&tx, "address", address)?;
         tx.commit().map_err(err)?;
     }
@@ -256,6 +257,12 @@ impl Pass<'_> {
         let Some((version, body)) = self.remote.get_doc(id)? else { return Ok(Outcome::Again) };
         let doc = parse_doc(id, &body)?;
         let theirs = doc.book.as_ref().map(book_doc::hash);
+        // It's what this device sent last, though the answer didn't arrive: nobody else's change.
+        let sent: Option<String> = self.db.query_row("SELECT hash FROM sync_sending WHERE book = ?1", [id], |r| r.get(0)).optional().map_err(err)?;
+        if sent.as_deref() == Some(theirs.as_deref().unwrap_or("")) {
+            record(self.db, id, &version, theirs.as_deref().unwrap_or(""))?;
+            return Ok(Outcome::Again);
+        }
         let known = base.as_ref().map(|(_, h)| h.as_str()).filter(|h| !h.is_empty());
         let what = resolve(local.as_deref(), known, theirs.as_deref());
         match what {
@@ -274,6 +281,7 @@ impl Pass<'_> {
                 }
                 books::remove(&tx, id)?;
                 record(&tx, id, &version, "")?;
+                self.check_running()?;
                 tx.commit().map_err(err)?;
                 Ok(Outcome::Done)
             }
@@ -296,9 +304,7 @@ impl Pass<'_> {
             if known.is_some() {
                 continue;
             }
-            if self.host.cancelled() {
-                return Err("Stopped".into());
-            }
+            self.check_running()?;
             if !self.remote.has_blob(part)? {
                 let Some(data) = book_doc::local_part(self.db, part, self.part)? else { return Ok(Outcome::Again) };
                 self.remote.put_blob(part, data)?;
@@ -307,13 +313,23 @@ impl Pass<'_> {
         }
         let hash = content.as_ref().map(book_doc::hash).unwrap_or_default();
         let doc = Doc { format: FORMAT, device: self.device.into(), deleted: content.is_none(), book: content };
+        self.db.execute("INSERT OR REPLACE INTO sync_sending (book, hash) VALUES (?1, ?2)", [id, &hash]).map_err(err)?;
         match self.remote.put_doc(id, &serde_json::to_vec(&doc).map_err(err)?, over)? {
             Some(version) => {
                 record(self.db, id, &version, &hash)?;
                 Ok(Outcome::Done)
             }
-            None => Ok(Outcome::Again),
+            None => {
+                self.db.execute("DELETE FROM sync_sending WHERE book = ?1", [id]).map_err(err)?;
+                Ok(Outcome::Again)
+            }
         }
+    }
+
+    // Once the app quits, another copy of it may have been started and be showing the book, which
+    // this one's claims don't cover: nothing may be changed here anymore.
+    fn check_running(&self) -> Result<(), String> {
+        if self.host.cancelled() { Err("Stopped".into()) } else { Ok(()) }
     }
 
     // Replaces the book here, which was `local` when that was decided, by `theirs`; with `copy`,
@@ -351,6 +367,8 @@ impl Pass<'_> {
         for part in theirs.images.iter().flat_map(|i| &i.parts) {
             tx.execute("INSERT OR IGNORE INTO sync_parts (hash) VALUES (?1)", [part]).map_err(err)?;
         }
+        // Last, as writing a big book takes a while.
+        self.check_running()?;
         tx.commit().map_err(err)?;
         if local.is_none() {
             self.received.insert(id.into());
@@ -367,9 +385,7 @@ impl Pass<'_> {
         if fs::read(&file).is_ok_and(|data| book_doc::sha256(&data) == hash) {
             return Ok(());
         }
-        if self.host.cancelled() {
-            return Err("Stopped".into());
-        }
+        self.check_running()?;
         let data = match book_doc::local_part(self.db, hash, self.part)? {
             Some(data) => data,
             None => self.remote.get_blob(hash)?,
@@ -404,6 +420,7 @@ impl Pass<'_> {
                 if theirs == Some(&new) {
                     synced(&tx)?;
                 }
+                self.check_running()?;
             }
             tx.commit().map_err(err)?;
             if theirs == Some(&new) {
@@ -466,6 +483,8 @@ mod tests {
         put_limit: Cell<Option<usize>>,
         get_limit: Cell<Option<usize>>,
         list_fails: Cell<bool>,
+        // The next put_doc works, but its answer doesn't arrive.
+        lose_answer: Cell<bool>,
         // Another device's document, which gets in just before the next put_doc.
         race: RefCell<Option<(String, serde_json::Value)>>,
     }
@@ -491,6 +510,9 @@ mod tests {
             self.versions.set(self.versions.get() + 1);
             let version = format!("v{}", self.versions.get());
             self.docs.borrow_mut().insert(id.into(), (version.clone(), body.to_vec()));
+            if self.lose_answer.take() {
+                return Err(OFFLINE.into());
+            }
             Ok(Some(version))
         }
         fn has_blob(&self, hash: &str) -> Result<bool, String> {
@@ -533,11 +555,19 @@ mod tests {
         // Renames the next book claimed, as if from the library: that's after it was compared, and
         // before anything is downloaded.
         rename: Cell<Option<&'static str>>,
+        // The app quits when a book is next claimed for the `n`th time.
+        quit_at_claim: Cell<Option<usize>>,
+        quit: Cell<bool>,
         cache: PathBuf,
     }
 
     impl Host for Device {
         fn claim(&self, book: &str) -> Option<Box<dyn Any>> {
+            match self.quit_at_claim.get() {
+                Some(1) => self.quit.set(true),
+                Some(n) => self.quit_at_claim.set(Some(n - 1)),
+                None => {}
+            }
             if let Some(title) = self.rename.take() {
                 books::rename(&self.db, book, title).unwrap();
             }
@@ -545,7 +575,7 @@ mod tests {
         }
         fn progress(&self, _: usize, _: usize) {}
         fn cancelled(&self) -> bool {
-            false
+            self.quit.get()
         }
     }
 
@@ -559,7 +589,7 @@ mod tests {
         fn new(name: &'static str) -> Device {
             let db = books::open_db(Path::new(":memory:")).unwrap();
             let cache = std::env::temp_dir().join(format!("sync-{:016x}", books::random(u64::MAX)));
-            Device { name, db, open: RefCell::default(), rename: Cell::default(), cache }
+            Device { name, db, open: RefCell::default(), rename: Cell::default(), quit_at_claim: Cell::default(), quit: Cell::default(), cache }
         }
         fn try_sync(&self, remote: &FakeRemote, address: &str, mode: Mode, only: Option<&str>) -> Result<Report, String> {
             run(&self.db, remote, self, &self.cache, address, self.name, mode, only, P)
@@ -941,6 +971,69 @@ mod tests {
         assert_eq!(b.text(&id).as_deref(), Some("from a"));
         assert_eq!(b.text(&other), None);
         assert_eq!(remote.calls(), before);
+    }
+
+    #[test]
+    fn quitting_stops_a_book_about_to_be_replaced() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        a.write(&id, "from a");
+        a.sync(&remote);
+        // The second claim is the one after downloading.
+        b.quit_at_claim.set(Some(2));
+        b.try_sync(&remote, "one", Mode::Full, None).unwrap();
+        assert_eq!(b.text(&id).as_deref(), Some("start"), "the app may be open again by now, showing it");
+        b.quit_at_claim.set(None);
+        b.quit.set(false);
+        b.sync(&remote);
+        assert_eq!(b.text(&id).as_deref(), Some("from a"));
+    }
+
+    #[test]
+    fn quitting_stops_a_book_about_to_be_deleted() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        books::remove(&a.db, &id).unwrap();
+        a.sync(&remote);
+        b.quit_at_claim.set(Some(1));
+        b.try_sync(&remote, "one", Mode::Full, None).unwrap();
+        assert!(b.text(&id).is_some());
+    }
+
+    #[test]
+    fn a_lost_answer_is_not_a_conflict() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        a.write(&id, "one");
+        remote.lose_answer.set(true);
+        assert_eq!(a.try_sync(&remote, "one", Mode::Full, None).unwrap_err(), OFFLINE);
+        a.write(&id, "one two");
+        a.sync(&remote);
+        b.sync(&remote);
+        assert_eq!(a.all(), is(&[("Book", "one two")]));
+        assert_eq!(b.all(), a.all());
+        // Deleting after one, too.
+        a.write(&id, "three");
+        remote.lose_answer.set(true);
+        a.try_sync(&remote, "one", Mode::Full, None).unwrap_err();
+        books::remove(&a.db, &id).unwrap();
+        a.sync(&remote);
+        assert!(remote.deleted(&id));
+    }
+
+    #[test]
+    fn someone_elses_change_after_a_lost_answer_is_a_conflict() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        a.write(&id, "one");
+        remote.lose_answer.set(true);
+        a.try_sync(&remote, "one", Mode::Full, None).unwrap_err();
+        b.sync(&remote);
+        b.write(&id, "from b");
+        b.sync(&remote);
+        a.write(&id, "one two");
+        a.sync(&remote);
+        assert_eq!(a.all(), is(&[("Book", "from b"), ("Book (from A)", "one two")]));
     }
 
     // --- Things that must stop it ---

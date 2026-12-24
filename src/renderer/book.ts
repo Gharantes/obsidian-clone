@@ -494,7 +494,7 @@ export function showBook(root: HTMLElement, book: Book): void {
     }
   })
   main.append(
-    updateBar(book.id),
+    updateBar(book.id, () => editor.ai.settle()),
     editor.bar,
     pane,
     h('div', { class: 'placeholder' },

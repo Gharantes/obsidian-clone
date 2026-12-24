@@ -142,8 +142,9 @@ export function syncStatus(synced: () => void, connected: (yes: boolean) => void
   return { line, error }
 }
 
-// Shown over an open book when another device has a newer version of it.
-export function updateBar(book: string): HTMLElement {
+// Shown over an open book when another device has a newer version of it. `settle` ends an AI reply
+// still being written into a note.
+export function updateBar(book: string, settle: () => void): HTMLElement {
   const text = h('span')
   const error = h('p', { class: 'error' })
   const update = h('button', {
@@ -156,9 +157,10 @@ export function updateBar(book: string): HTMLElement {
       const typing = (k: KeyboardEvent) => (k.preventDefault(), k.stopImmediatePropagation())
       window.addEventListener('keydown', typing, true)
       ;(document.activeElement as HTMLElement | null)?.blur()
+      settle()
       await saveEdits()
       // The window reloads when it works.
-      error.textContent = await window.api.sync.updateBook().catch(String)
+      error.textContent = await window.api.sync.updateBook()
       if (!error.textContent) return
       window.removeEventListener('keydown', typing, true)
       cover.remove()

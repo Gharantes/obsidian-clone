@@ -1,6 +1,9 @@
-import { convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { convertFileSrc, invoke as send } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { holdable } from './hold.ts'
 import { buildPrompt, mentioned, outline, SYSTEM, type AiRequest, type Turn } from './prompt.ts'
+
+const { invoke, hold } = holdable(send)
 
 // Folders only organize notes: they carry `children` and have no text of their own.
 export type Entry = { path: string; name: string; folder: boolean; children?: Entry[] }
@@ -198,8 +201,14 @@ const sync = {
   devices: (): Promise<{ id: string; name: string; current: boolean }[]> => invoke('sync_devices'),
   addDevice: (): Promise<{ address: string; key: string }> => invoke('sync_add_device'),
   removeDevice: (id: string): Promise<string | null> => invoke('sync_remove_device', { id }),
-  // Replaces the window's book by its newer version and reloads the window.
-  updateBook: (): Promise<string | null> => invoke('sync_update_book')
+  // Replaces the window's book by its newer version and reloads the window. Nothing else is saved
+  // from when this is called, unless it fails; closing the window still works (book_current).
+  updateBook: async (): Promise<string | null> => {
+    const release = hold('sync_update_book', 'book_current')
+    const error = await invoke<string | null>('sync_update_book').catch(String)
+    if (error) release()
+    return error
+  }
 }
 
 export const api = {

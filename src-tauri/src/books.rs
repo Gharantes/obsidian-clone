@@ -187,6 +187,8 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
         -- Each book as it was last synced; an empty hash means deleted. Not tied to books, so that
         -- a book deleted here can be told from one never seen.
         CREATE TABLE IF NOT EXISTS sync_books (book TEXT PRIMARY KEY, version TEXT NOT NULL, hash TEXT NOT NULL);
+        -- What was last sent of a book when no answer has come yet, as in sync_books. It may have arrived.
+        CREATE TABLE IF NOT EXISTS sync_sending (book TEXT PRIMARY KEY, hash TEXT NOT NULL);
         -- Image parts known to be on the sync service.
         CREATE TABLE IF NOT EXISTS sync_parts (hash TEXT PRIMARY KEY);
         -- 'address' of the service the above is about, 'library' (the arrangement as last synced),

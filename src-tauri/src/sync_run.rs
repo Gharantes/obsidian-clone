@@ -60,6 +60,8 @@ pub struct Syncer {
     status: Mutex<Status>,
     // The app is quitting: full passes stop.
     quitting: AtomicBool,
+    // A window waits for its book: full passes stop, and are run again after.
+    updating: AtomicBool,
 }
 
 struct AppHost<'a> {
@@ -98,7 +100,8 @@ impl Host for AppHost<'_> {
     }
 
     fn cancelled(&self) -> bool {
-        self.full && self.app.state::<Syncer>().quitting.load(Ordering::Relaxed)
+        let syncer = self.app.state::<Syncer>();
+        self.full && (syncer.quitting.load(Ordering::Relaxed) || (self.allow.is_none() && syncer.updating.load(Ordering::Relaxed)))
     }
 }
 
@@ -114,8 +117,8 @@ fn connection(app: &AppHandle) -> settings::Sync {
     app.state::<Mutex<App>>().lock().unwrap().settings.sync.clone()
 }
 
-// Runs one pass, after any that's running.
-fn pass(app: &AppHandle, mode: Mode, only: Option<&str>) -> Result<Report, String> {
+// Runs one pass, after any that's running; None when it was stopped before the end.
+fn pass(app: &AppHandle, mode: Mode, only: Option<&str>) -> Result<Option<Report>, String> {
     let syncer = app.state::<Syncer>();
     let _running = syncer.pass.lock().unwrap();
     let (to, dir) = {
@@ -125,15 +128,18 @@ fn pass(app: &AppHandle, mode: Mode, only: Option<&str>) -> Result<Report, Strin
     };
     let host = AppHost { app, full: mode == Mode::Full, allow: only };
     if to.address.is_empty() || host.cancelled() {
-        return Ok(Report::default());
+        return Ok(None);
     }
     let db = books::open_db(&dir.join("library.db")).map_err(files::err)?;
     let remote = Http::new(&to.address, &to.key)?;
     let report = sync::run(&db, &remote, &host, &dir.join("sync-cache"), &to.address, &to.device, mode, only, book_doc::PART)?;
-    if only.is_none() && report.errors.is_empty() && !host.cancelled() {
+    if host.cancelled() {
+        return Ok(None);
+    }
+    if only.is_none() && report.errors.is_empty() {
         sync::set_state(&db, "last_synced", &books::now_ms().to_string())?;
     }
-    Ok(report)
+    Ok(Some(report))
 }
 
 // Starts a pass, or makes the running one be followed by another. Does nothing when not connected.
@@ -148,7 +154,9 @@ pub fn request(app: &AppHandle) {
         update(&app, |s| {
             s.running = false;
             match result {
-                Ok(report) => {
+                // What was known stays.
+                Ok(None) => {}
+                Ok(Some(report)) => {
                     s.waiting = report.waiting;
                     s.error = (!report.errors.is_empty()).then(|| report.errors.join("\n"));
                     if s.error.is_none() {
@@ -266,15 +274,20 @@ pub async fn sync_update_book(app: AppHandle, window: WebviewWindow) -> Option<S
         Err(e) => return Some(e),
     };
     let (handle, id) = (app.clone(), book.clone());
-    match on_thread(move || pass(&handle, Mode::Full, Some(&id))).await {
-        Ok(report) if report.errors.is_empty() => {}
-        Ok(report) => return Some(report.errors.join("\n")),
+    let updating = &app.state::<Syncer>().updating;
+    updating.store(true, Ordering::Relaxed);
+    let result = on_thread(move || pass(&handle, Mode::Full, Some(&id))).await;
+    updating.store(false, Ordering::Relaxed);
+    // For the copy, if there is one, and what was stopped.
+    request(&app);
+    match result {
+        Ok(Some(report)) if report.errors.is_empty() => {}
+        Ok(Some(report)) => return Some(report.errors.join("\n")),
+        Ok(None) => return Some("The update was stopped. Try again.".into()),
         Err(e) => return Some(e),
     }
     update(&app, |s| s.waiting.retain(|w| w.book != book));
     crate::reload(&window);
-    // For the copy, if there is one.
-    request(&app);
     None
 }
 

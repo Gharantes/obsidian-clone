@@ -265,6 +265,17 @@
       .dialog details.provider[open] { padding-bottom: 12px; }
       .field { display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: 10px; }
       .field > span { color: var(--muted); }
+      .sync-page { display: flex; flex-direction: column; gap: 8px; }
+      .sync-page > .error:empty { display: none; }
+      .sync-devices, .sync-added { display: flex; flex-direction: column; gap: 6px; }
+      .sync-devices span, .sync-page .row-input > .hint { flex: 1; }
+      .sync-status { white-space: nowrap; }
+      .library > .error { white-space: pre-line; }
+      .library > .error:empty { display: none; }
+      .update-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 12px; background: var(--active); }
+      .update-bar span { flex: 1; }
+      .update-bar .error { flex-basis: 100%; margin: 0; }
+      .update-bar .error:empty { display: none; }
       .row-input { display: flex; gap: 8px; align-items: center; }
       .row-input input { flex: 1; }
       .row-input .hint, .row-input .error { margin: 0; overflow-wrap: anywhere; }

@@ -43,6 +43,21 @@ export type Settings = {
     // reddit_session cookie (or a whole Cookie header) of a logged-in account; Reddit blocks logged-out downloads.
     session: string
   }
+  // The connection to the sync service; changed with sync.connect only.
+  sync: { address: string; key: string; device: string }
+}
+
+// How syncing between devices is going.
+export type SyncStatus = {
+  connected: boolean
+  running: boolean
+  // Books looked at so far.
+  done: number
+  total: number
+  lastSynced: number | null
+  error: string | null
+  // Books that are open and have a newer version from another device; `changed` when edited here too.
+  waiting: { book: string; device: string; changed: boolean }[]
 }
 
 type Moved = Promise<{ path: string } | { error: string }>
@@ -169,11 +184,30 @@ const images = {
   thumb: (book: string, path: string) => `${images.url(book, path)}?thumb`
 }
 
+// Keeps the library in step with the owner's other devices (see sync-server).
+const sync = {
+  status: (): Promise<SyncStatus> => invoke('sync_status'),
+  // Called with each change; returns a function that stops it.
+  onStatus: (cb: (s: SyncStatus) => void): (() => void) => {
+    const listening = getCurrentWebviewWindow().listen<SyncStatus>('sync-status', (e) => cb(e.payload))
+    return () => void listening.then((stop) => stop())
+  },
+  now: (): Promise<void> => invoke('sync_now'),
+  connect: (address: string, key: string, device: string): Promise<string | null> => invoke('sync_connect', { address, key, device }),
+  // Rejects with a message when the service can't be reached.
+  devices: (): Promise<{ id: string; name: string; current: boolean }[]> => invoke('sync_devices'),
+  addDevice: (): Promise<{ address: string; key: string }> => invoke('sync_add_device'),
+  removeDevice: (id: string): Promise<string | null> => invoke('sync_remove_device', { id }),
+  // Replaces the window's book by its newer version and reloads the window.
+  updateBook: (): Promise<string | null> => invoke('sync_update_book')
+}
+
 export const api = {
   books,
   sections,
   files,
   images,
+  sync,
   settings: {
     get: (): Promise<Settings> => invoke('settings_get'),
     set: (s: Settings): Promise<Settings> => invoke('settings_set', { s })

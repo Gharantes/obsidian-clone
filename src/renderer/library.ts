@@ -1,5 +1,6 @@
 import type { Book, Section } from './api.ts'
 import { openSettings, imagePicker } from './settings.ts'
+import { syncStatus } from './sync.ts'
 import { ago, ask, h, modal, showMenu } from './ui.ts'
 
 const { api } = window
@@ -87,7 +88,7 @@ export function generateCover(b: { id: string; title: string }): Promise<void> {
   })
 }
 
-function card(b: Book, covers: string[], reload: () => void, report: (e: string | null) => void): HTMLElement {
+function card(b: Book, covers: string[], reload: () => void, report: (e: string | null) => void, synced: () => boolean): HTMLElement {
   const cover = h('div', { class: 'cover' }, h('span', { textContent: b.title }))
   cover.style.setProperty('--cover', b.color)
   if (b.cover) {
@@ -130,7 +131,7 @@ function card(b: Book, covers: string[], reload: () => void, report: (e: string 
       {
         label: 'Delete book',
         danger: true,
-        run: run(async () => (confirm(`Delete "${b.title}" and all its notes? This can't be undone; export it first to keep a copy.`) ? api.books.remove(b.id) : null))
+        run: run(async () => (confirm(`Delete "${b.title}" and all its notes? This can't be undone; export it first to keep a copy.${synced() ? " It's also deleted on your other devices." : ''}`) ? api.books.remove(b.id) : null))
       }
     ])
   return el
@@ -148,6 +149,7 @@ export async function showLibrary(root: HTMLElement): Promise<void> {
   const search = h('input', { type: 'search', placeholder: 'Search books…' })
   const report = (msg: string | null) => (error.textContent = msg ?? '')
   let books: Book[] = []
+  let connected = false
   let sections: Section[] = []
 
   // Dragging moves the book or section among the others as it goes; dropping saves where it
@@ -312,7 +314,7 @@ export async function showLibrary(root: HTMLElement): Promise<void> {
     grid.dataset.section = section?.id ?? ''
     if (!folded) {
       const cards = shown.map((b) => {
-        const el = card(b, covers, reload, report)
+        const el = card(b, covers, reload, report, () => connected)
         if (!q) draggableBook(el, b.id)
         return el
       })
@@ -364,11 +366,13 @@ export async function showLibrary(root: HTMLElement): Promise<void> {
     render()
   }
   search.oninput = render
+  const sync = syncStatus(() => reload(), (yes) => (connected = yes))
 
   root.replaceChildren(
     h('header', {},
       h('h1', { textContent: 'Library' }),
       search,
+      sync.line,
       h('button', {
         textContent: 'New section',
         onclick: () => ask('New section', { placeholder: 'Section name', ok: 'Create', check: (v) => api.sections.create(v) }).then(reload)
@@ -384,6 +388,7 @@ export async function showLibrary(root: HTMLElement): Promise<void> {
       h('button', { class: 'icon', title: 'Settings', textContent: '⚙', onclick: () => openSettings() })
     ),
     error,
+    sync.error,
     shelves
   )
   window.addEventListener('focus', reload)

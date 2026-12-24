@@ -9,6 +9,7 @@ import { createExplorer, find, movePath } from './explorer.ts'
 import { livePreview } from './livePreview.ts'
 import { isVideo } from './media.ts'
 import { openSettings } from './settings.ts'
+import { saveEdits, updateBar } from './sync.ts'
 import { createTabBar, DETAILS_TAB, GALLERY_TAB, imageName, imageTab, loadTabs, nextTab, PAGE_TABS, saveTabs, TAGS_TAB } from './tabs.ts'
 import { createTags } from './tags.ts'
 import { h, showMenu } from './ui.ts'
@@ -115,6 +116,7 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
     refresh: () => o.refresh(),
     deleted: (path) => deleted(path)
   })
+  window.addEventListener('beforeunload', () => timer && save())
   const extensions = [
     basicSetup,
     markdown({ base: markdownLanguage }),
@@ -464,7 +466,7 @@ export function showBook(root: HTMLElement, book: Book): void {
     openPage: (path) => editor.page(path),
     leavePage: () => editor.blank()
   })
-  ribbon.el.prepend(h('button', { class: 'icon', textContent: '←', title: 'Back to library', onclick: () => api.books.close() }))
+  ribbon.el.prepend(h('button', { class: 'icon', textContent: '←', title: 'Back to library', onclick: () => saveEdits().then(api.books.close) }))
   ribbon.el.append(
     aiButton,
     ribbon.extras,
@@ -492,6 +494,7 @@ export function showBook(root: HTMLElement, book: Book): void {
     }
   })
   main.append(
+    updateBar(book.id),
     editor.bar,
     pane,
     h('div', { class: 'placeholder' },

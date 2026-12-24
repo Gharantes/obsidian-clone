@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Lets every window listen to the events the backend sends it.",
+  "description": "Lets every window listen to the events the backend sends it, and close once its edits are saved.",
   "windows": ["*"],
-  "permissions": ["core:default", "updater:default", "process:allow-restart"]
+  "permissions": ["core:default", "core:window:allow-destroy", "updater:default", "process:allow-restart"]
 }

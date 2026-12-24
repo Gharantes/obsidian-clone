@@ -3,6 +3,7 @@ import { relaunch } from '@tauri-apps/plugin-process'
 import { check, type Update } from '@tauri-apps/plugin-updater'
 import type { ApiConfig, Settings } from './api.ts'
 import { parseReply } from './prompt.ts'
+import { syncPage } from './sync.ts'
 import { h, modal } from './ui.ts'
 
 const { api } = window
@@ -345,6 +346,7 @@ export async function openSettings(): Promise<void> {
     ['AI Images', [pollinations, cloudflare, imageOpenai], aiHint],
     ['pixiv', pixivPage],
     ['Reddit', redditPage],
+    ['Sync', syncPage(s)],
     ['Export', exportPage],
     ['About', aboutPage]
   ]

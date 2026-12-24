@@ -1,4 +1,4 @@
-// Keeps the library in step with the sync service. Each book is a document there; comparing it, and
+// Keeps the books marked for it in step with the sync service. Each is a document there; comparing it, and
 // the book here, with what this device last synced tells who changed it. The rules are in `decide`
 // and `resolve`: nothing is overwritten that wasn't synced first, and only a document that says so
 // deletes a book.
@@ -27,6 +27,10 @@ struct Doc {
     // The device that wrote it.
     device: String,
     deleted: bool,
+    // Taken off syncing: every device keeps its copy, as a local-only book.
+    #[serde(default)]
+    stopped: bool,
+    // None when it's either.
     book: Option<Content>,
 }
 
@@ -69,30 +73,64 @@ pub struct Report {
     pub errors: Vec<String>,
 }
 
+// What sync_books and sync_sending have in place of a hash for a book that was deleted, or that was
+// taken off syncing and is local-only everywhere.
+const DELETED: &str = "";
+const STOPPED: &str = "stopped";
+
+// What a document says of its book.
+enum Told {
+    Book(Content),
+    Deleted,
+    Stopped,
+}
+
+impl Told {
+    fn hash(&self) -> String {
+        match self {
+            Told::Book(content) => book_doc::hash(content),
+            Told::Deleted => DELETED.into(),
+            Told::Stopped => STOPPED.into(),
+        }
+    }
+}
+
+// The book on this device.
+#[derive(Clone, Copy)]
+enum Here<'a> {
+    Gone,
+    LocalOnly,
+    // Marked for syncing, with this hash.
+    Synced(&'a str),
+}
+
 // What to do with a book, before looking at its document.
 #[derive(Debug, PartialEq)]
 enum Step {
     Nothing,
-    // It's gone on both sides.
+    // There's nothing to sync, here or there.
     Forget,
     // Replacing this version (None: there's no document).
     Send(Option<String>),
     SendDeleted(String),
+    SendStopped(String),
     Fetch,
 }
 
-// `local` is the hash of the book here (None: no book), `base` the version and hash last synced
-// (an empty hash: deleted) and `remote` the service's version now.
-fn decide(local: Option<&str>, base: Option<(&str, &str)>, remote: Option<&str>) -> Step {
+// `base` is the version and hash last synced and `remote` the service's version now.
+fn decide(here: Here, base: Option<(&str, &str)>, remote: Option<&str>) -> Step {
     match (remote, base) {
         // A missing document is no reason to delete anything.
-        (None, _) if local.is_some() => Step::Send(None),
+        (None, _) if matches!(here, Here::Synced(_)) => Step::Send(None),
         (None, _) => Step::Forget,
-        (Some(remote), Some((version, hash))) if remote == version => match local {
-            Some(local) if local == hash => Step::Nothing,
-            Some(_) => Step::Send(Some(remote.into())),
-            None if hash.is_empty() => Step::Nothing,
-            None => Step::SendDeleted(remote.into()),
+        (Some(remote), Some((version, hash))) if remote == version => match here {
+            Here::Synced(local) if local == hash => Step::Nothing,
+            Here::Synced(_) => Step::Send(Some(remote.into())),
+            _ if hash == DELETED || hash == STOPPED => Step::Nothing,
+            Here::LocalOnly => Step::SendStopped(remote.into()),
+            // It was made local-only before it was deleted (see books::remove).
+            Here::Gone if hash == books::STOPPING => Step::SendStopped(remote.into()),
+            Here::Gone => Step::SendDeleted(remote.into()),
         },
         (Some(_), _) => Step::Fetch,
     }
@@ -171,7 +209,7 @@ struct Pass<'a> {
     received: HashSet<String>,
 }
 
-// Syncs every book and then the library's arrangement, or just the book `only`. `cache` is a folder
+// Syncs every marked book and then the library's arrangement, or just the book `only`. `cache` is a folder
 // for downloads and `part` is book_doc::PART. Fails when nothing can be synced at all.
 #[allow(clippy::too_many_arguments)]
 pub fn run(db: &Connection, remote: &dyn Remote, host: &dyn Host, cache: &Path, address: &str, device: &str, mode: Mode, only: Option<&str>, part: usize) -> Result<Report, String> {
@@ -188,7 +226,7 @@ pub fn run(db: &Connection, remote: &dyn Remote, host: &dyn Host, cache: &Path, 
         db.execute("DELETE FROM sync_parts", []).map_err(err)?;
     }
     let mut all: BTreeSet<String> = versions.keys().cloned().collect();
-    all.extend(ids(db, "SELECT id FROM books UNION SELECT book FROM sync_books")?);
+    all.extend(ids(db, "SELECT id FROM books WHERE synced UNION SELECT book FROM sync_books")?);
     // An id is also part of the address the book's images are shown from.
     all.retain(|id| id != LIBRARY && !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') && only.is_none_or(|o| o == id));
 
@@ -239,55 +277,107 @@ impl Pass<'_> {
     }
 
     fn try_book(&mut self, id: &str, version: Option<&str>) -> Result<Outcome, String> {
-        let content = book_doc::read(self.db, id, self.part)?;
-        let local = content.as_ref().map(book_doc::hash);
+        let marked: Option<bool> = self.db.query_row("SELECT synced FROM books WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(err)?;
+        let mut content = if marked == Some(true) { book_doc::read(self.db, id, self.part)? } else { None };
+        let mut local = content.as_ref().map(book_doc::hash);
+        let here = match (&local, marked) {
+            (Some(hash), _) => Here::Synced(hash),
+            (None, Some(false)) => Here::LocalOnly,
+            (None, _) => Here::Gone,
+        };
         let base: Option<(String, String)> =
             self.db.query_row("SELECT version, hash FROM sync_books WHERE book = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(err)?;
-        match decide(local.as_deref(), base.as_ref().map(|(v, h)| (v.as_str(), h.as_str())), version) {
+        match decide(here, base.as_ref().map(|(v, h)| (v.as_str(), h.as_str())), version) {
             Step::Nothing => return Ok(Outcome::Done),
             Step::Forget => {
                 self.db.execute("DELETE FROM sync_books WHERE book = ?1", [id]).map_err(err)?;
                 return Ok(Outcome::Done);
             }
-            Step::Send(over) => return self.send(id, content, over.as_deref()),
-            Step::SendDeleted(over) => return self.send(id, None, Some(&over)),
+            Step::Send(over) => return self.send(id, content.map_or(Told::Deleted, Told::Book), over.as_deref()),
+            Step::SendDeleted(over) => return self.send(id, Told::Deleted, Some(&over)),
+            Step::SendStopped(over) => return self.send(id, Told::Stopped, Some(&over)),
             Step::Fetch => {}
         }
 
         let Some((version, body)) = self.remote.get_doc(id)? else { return Ok(Outcome::Again) };
-        let doc = parse_doc(id, &body)?;
-        let theirs = doc.book.as_ref().map(book_doc::hash);
+        let (from, told) = parse_doc(id, &body)?;
+        let theirs = told.hash();
         // It's what this device sent last, though the answer didn't arrive: nobody else's change.
         let sent: Option<String> = self.db.query_row("SELECT hash FROM sync_sending WHERE book = ?1", [id], |r| r.get(0)).optional().map_err(err)?;
-        if sent.as_deref() == Some(theirs.as_deref().unwrap_or("")) {
-            record(self.db, id, &version, theirs.as_deref().unwrap_or(""))?;
+        if sent.as_deref() == Some(&theirs) {
+            record(self.db, id, &version, &theirs)?;
             return Ok(Outcome::Again);
         }
-        let known = base.as_ref().map(|(_, h)| h.as_str()).filter(|h| !h.is_empty());
-        let what = resolve(local.as_deref(), known, theirs.as_deref());
+        let known = base.as_ref().map(|(_, h)| h.as_str()).filter(|h| ![DELETED, STOPPED, books::STOPPING].contains(h));
+        // It was synced until it was made local-only here, which the service hasn't been told.
+        let stopping = marked == Some(false) && known.is_some();
+        match &told {
+            Told::Stopped if marked == Some(true) => {
+                // Marked here after it was stopped.
+                if known.is_none() {
+                    return self.send(id, content.map_or(Told::Deleted, Told::Book), Some(&version));
+                }
+                if self.mode == Mode::Full {
+                    let tx = immediate(self.db)?;
+                    books::set_synced(&tx, id, false)?;
+                    record(&tx, id, &version, STOPPED)?;
+                    tx.commit().map_err(err)?;
+                }
+                return Ok(Outcome::Done);
+            }
+            // Local-only books aren't deleted from elsewhere.
+            Told::Deleted if marked == Some(false) => {
+                record(self.db, id, &version, DELETED)?;
+                return Ok(Outcome::Done);
+            }
+            Told::Stopped => {
+                record(self.db, id, &version, STOPPED)?;
+                return Ok(Outcome::Done);
+            }
+            _ => {}
+        }
+        if marked == Some(false) {
+            content = book_doc::read(self.db, id, self.part)?;
+            local = content.as_ref().map(book_doc::hash);
+        }
+        let what = resolve(local.as_deref(), known, Some(theirs.as_str()).filter(|h| *h != DELETED));
         match what {
-            Fetched::Record => {
-                record(self.db, id, &version, theirs.as_deref().unwrap_or(""))?;
+            Fetched::Record if stopping => {
+                record(self.db, id, &version, &theirs)?;
+                Ok(Outcome::Again)
+            }
+            // Local-only here and synced again elsewhere, or simply the same.
+            Fetched::Record if marked != Some(false) || self.mode == Mode::Full => {
+                let tx = immediate(self.db)?;
+                // Only then: it may have been made local-only since this began.
+                if marked == Some(false) {
+                    books::set_synced(&tx, id, true)?;
+                }
+                record(&tx, id, &version, &theirs)?;
+                tx.commit().map_err(err)?;
                 Ok(Outcome::Done)
             }
-            Fetched::Send => self.send(id, content, Some(&version)),
+            Fetched::Send => self.send(id, content.map_or(Told::Deleted, Told::Book), Some(&version)),
             _ if self.mode == Mode::SendOnly => Ok(Outcome::Done),
             Fetched::DeleteHere => {
                 // Open: it's deleted by the sync after it's closed.
                 let Some(_claim) = self.host.claim(id) else { return Ok(Outcome::Done) };
                 let tx = immediate(self.db)?;
-                if self.hash_now(&tx, id)? != local {
+                if self.hash_now(&tx, id)? != local || !books::get(&tx, id)?.synced {
                     return Ok(Outcome::Again);
                 }
                 books::remove(&tx, id)?;
-                record(&tx, id, &version, "")?;
+                record(&tx, id, &version, DELETED)?;
                 self.check_running()?;
                 tx.commit().map_err(err)?;
                 Ok(Outcome::Done)
             }
-            Fetched::Receive | Fetched::CopyAndReceive => {
-                let theirs = doc.book.expect("a deleted book isn't received");
-                self.receive(id, &theirs, &version, &doc.device, local, what == Fetched::CopyAndReceive)
+            _ => {
+                let Told::Book(theirs) = told else { unreachable!("a deleted book isn't received") };
+                let waiting = self.report.waiting.len();
+                let outcome = self.receive(id, &theirs, &version, &from, local, what == Fetched::CopyAndReceive, marked != Some(true) && !stopping)?;
+                // The newest version is safe here now, so it can be taken off the service.
+                Ok(if stopping && self.report.waiting.len() == waiting { Outcome::Again } else { outcome })
             }
         }
     }
@@ -296,9 +386,12 @@ impl Pass<'_> {
         Ok(book_doc::read(tx, id, self.part)?.as_ref().map(book_doc::hash))
     }
 
-    // Sends the book (None: that it was deleted), its parts first so that a document never names
-    // parts the service doesn't have.
-    fn send(&self, id: &str, content: Option<Content>, over: Option<&str>) -> Result<Outcome, String> {
+    // Sends the book, or what became of it; its parts first, so that a document never names parts
+    // the service doesn't have.
+    fn send(&self, id: &str, told: Told, over: Option<&str>) -> Result<Outcome, String> {
+        let hash = told.hash();
+        let (deleted, stopped) = (matches!(told, Told::Deleted), matches!(told, Told::Stopped));
+        let content = if let Told::Book(content) = told { Some(content) } else { None };
         for part in content.iter().flat_map(|c| &c.images).flat_map(|i| &i.parts) {
             let known: Option<i64> = self.db.query_row("SELECT 1 FROM sync_parts WHERE hash = ?1", [part], |r| r.get(0)).optional().map_err(err)?;
             if known.is_some() {
@@ -311,8 +404,7 @@ impl Pass<'_> {
             }
             self.db.execute("INSERT OR IGNORE INTO sync_parts (hash) VALUES (?1)", [part]).map_err(err)?;
         }
-        let hash = content.as_ref().map(book_doc::hash).unwrap_or_default();
-        let doc = Doc { format: FORMAT, device: self.device.into(), deleted: content.is_none(), book: content };
+        let doc = Doc { format: FORMAT, device: self.device.into(), deleted, stopped, book: content };
         self.db.execute("INSERT OR REPLACE INTO sync_sending (book, hash) VALUES (?1, ?2)", [id, &hash]).map_err(err)?;
         match self.remote.put_doc(id, &serde_json::to_vec(&doc).map_err(err)?, over)? {
             Some(version) => {
@@ -333,8 +425,9 @@ impl Pass<'_> {
     }
 
     // Replaces the book here, which was `local` when that was decided, by `theirs`; with `copy`,
-    // what it was is kept as another book.
-    fn receive(&mut self, id: &str, theirs: &Content, version: &str, from: &str, local: Option<String>, copy: bool) -> Result<Outcome, String> {
+    // what it was is kept as another book, synced if it was. With `mark` the book is synced from now on.
+    #[allow(clippy::too_many_arguments)]
+    fn receive(&mut self, id: &str, theirs: &Content, version: &str, from: &str, local: Option<String>, copy: bool, mark: bool) -> Result<Outcome, String> {
         let waiting = Waiting { book: id.into(), device: from.into(), changed: copy };
         // Don't download for a book that's open; it's claimed only once everything is here.
         if self.host.claim(id).is_none() {
@@ -359,6 +452,9 @@ impl Pass<'_> {
             book_doc::copy(&tx, id, &format!("{} (from {})", books::title(&tx, id)?, self.device))?;
         }
         book_doc::replace(&tx, id, theirs, &|part| fs::read(self.cache.join(part)).map_err(err))?;
+        if mark {
+            books::set_synced(&tx, id, true)?;
+        }
         let hash = book_doc::hash(theirs);
         if self.hash_now(&tx, id)?.as_ref() != Some(&hash) {
             return Err("It didn't arrive intact, so it was left as it was.".into());
@@ -408,7 +504,7 @@ impl Pass<'_> {
             let tx = immediate(self.db)?;
             let local = library_doc::read(&tx)?;
             let base: Option<Library> = state(&tx, LIBRARY)?.and_then(|s| serde_json::from_str(&s).ok());
-            let gone = ids(&tx, "SELECT book FROM sync_books WHERE hash = ''")?;
+            let gone = ids(&tx, "SELECT book FROM sync_books WHERE hash IN ('', 'stopped')")?;
             let empty = Library::default();
             let theirs = remote.as_ref().map(|(_, l)| l);
             // Without a document there is nothing to compare the last sync with.
@@ -449,16 +545,20 @@ fn check_format(name: &str, body: &[u8]) -> Result<(), String> {
     }
 }
 
-fn parse_doc(id: &str, body: &[u8]) -> Result<Doc, String> {
+// The device that wrote the document, and what it says.
+fn parse_doc(id: &str, body: &[u8]) -> Result<(String, Told), String> {
     check_format(id, body)?;
     let doc: Doc = serde_json::from_slice(body).map_err(err)?;
-    if doc.deleted != doc.book.is_none() {
-        return Err(format!("\"{id}\" isn't something this app saved."));
-    }
-    if let Some(book) = &doc.book {
+    let told = match (doc.book, doc.deleted, doc.stopped) {
+        (Some(book), false, false) => Told::Book(book),
+        (None, true, false) => Told::Deleted,
+        (None, false, true) => Told::Stopped,
+        _ => return Err(format!("\"{id}\" isn't something this app saved.")),
+    };
+    if let Told::Book(book) = &told {
         book_doc::validate(book)?;
     }
-    Ok(doc)
+    Ok((doc.device, told))
 }
 
 #[cfg(test)]
@@ -555,6 +655,8 @@ mod tests {
         // Renames the next book claimed, as if from the library: that's after it was compared, and
         // before anything is downloaded.
         rename: Cell<Option<&'static str>>,
+        // Makes the next book claimed local-only, likewise.
+        unmark: Cell<bool>,
         // The app quits when a book is next claimed for the `n`th time.
         quit_at_claim: Cell<Option<usize>>,
         quit: Cell<bool>,
@@ -570,6 +672,9 @@ mod tests {
             }
             if let Some(title) = self.rename.take() {
                 books::rename(&self.db, book, title).unwrap();
+            }
+            if self.unmark.take() {
+                books::set_synced(&self.db, book, false).unwrap();
             }
             (!self.open.borrow().contains(book)).then(|| Box::new(()) as Box<dyn Any>)
         }
@@ -589,7 +694,7 @@ mod tests {
         fn new(name: &'static str) -> Device {
             let db = books::open_db(Path::new(":memory:")).unwrap();
             let cache = std::env::temp_dir().join(format!("sync-{:016x}", books::random(u64::MAX)));
-            Device { name, db, open: RefCell::default(), rename: Cell::default(), quit_at_claim: Cell::default(), quit: Cell::default(), cache }
+            Device { name, db, open: RefCell::default(), rename: Cell::default(), unmark: Cell::default(), quit_at_claim: Cell::default(), quit: Cell::default(), cache }
         }
         fn try_sync(&self, remote: &FakeRemote, address: &str, mode: Mode, only: Option<&str>) -> Result<Report, String> {
             run(&self.db, remote, self, &self.cache, address, self.name, mode, only, P)
@@ -604,6 +709,7 @@ mod tests {
             let id = books::create(&self.db, title, None).unwrap();
             files::create_note(&self.db, &id, "Note.md", "start").unwrap();
             images::add(&self.db, &id, "", "a.png", title.as_bytes()).unwrap();
+            books::set_synced(&self.db, &id, true).unwrap();
             id
         }
         fn write(&self, id: &str, text: &str) {
@@ -831,12 +937,203 @@ mod tests {
         assert!(books::sections(&a.db).unwrap().is_empty());
     }
 
+    // --- Only marked books ---
+
+    impl Device {
+        fn mark(&self, id: &str, on: bool) {
+            books::set_synced(&self.db, id, on).unwrap();
+        }
+        fn marked(&self, id: &str) -> bool {
+            books::get(&self.db, id).unwrap().synced
+        }
+    }
+    impl FakeRemote {
+        fn holds(&self, text: &str) -> bool {
+            self.docs.borrow().values().any(|(_, body)| String::from_utf8_lossy(body).contains(text))
+        }
+    }
+
+    #[test]
+    fn local_only_books_stay_here() {
+        let remote = FakeRemote::default();
+        let (a, b, _) = pair(&remote);
+        let own = a.add("Private");
+        a.mark(&own, false);
+        let before = remote.calls();
+        a.sync(&remote);
+        b.sync(&remote);
+        assert_eq!(remote.calls(), before);
+        assert!(!remote.holds("Private") && !remote.holds(&own), "not even in the arrangement");
+        assert_eq!(b.all(), is(&[("Book", "start")]));
+        books::remove(&a.db, &own).unwrap();
+        a.sync(&remote);
+        assert_eq!(remote.calls(), before);
+    }
+
+    #[test]
+    fn a_received_book_is_synced() {
+        let remote = FakeRemote::default();
+        let (_, b, id) = pair(&remote);
+        assert!(b.marked(&id));
+    }
+
+    #[test]
+    fn stopping_keeps_every_copy() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        a.mark(&id, false);
+        a.sync(&remote);
+        assert!(!remote.holds("start") && !remote.holds("Book"));
+        b.write(&id, "from b");
+        b.sync(&remote);
+        assert_eq!((a.all(), b.all()), (is(&[("Book", "start")]), is(&[("Book", "from b")])));
+        assert!(!a.marked(&id) && !b.marked(&id));
+        let before = remote.calls();
+        books::remove(&a.db, &id).unwrap();
+        a.sync(&remote);
+        b.sync(&remote);
+        assert_eq!((b.all().len(), remote.calls()), (1, before));
+    }
+
+    #[test]
+    fn stopped_then_deleted_before_syncing() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        a.mark(&id, false);
+        books::remove(&a.db, &id).unwrap();
+        a.sync(&remote);
+        b.sync(&remote);
+        assert!(a.all().is_empty());
+        assert_eq!(b.all(), is(&[("Book", "start")]));
+        assert!(!b.marked(&id));
+    }
+
+    #[test]
+    fn stopping_first_gets_what_is_newer() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        b.write(&id, "from b");
+        b.sync(&remote);
+        a.mark(&id, false);
+        a.sync(&remote);
+        assert_eq!(a.all(), is(&[("Book", "from b")]));
+        assert!(!a.marked(&id) && !remote.holds("from b"));
+        // While it's open there's nothing to replace it with yet, so it isn't stopped either.
+        a.mark(&id, true);
+        a.sync(&remote);
+        b.sync(&remote);
+        b.write(&id, "more");
+        b.sync(&remote);
+        a.mark(&id, false);
+        a.open.borrow_mut().insert(id.clone());
+        assert_eq!(a.sync(&remote).waiting.len(), 1);
+        assert!(remote.holds("more"));
+        a.open.borrow_mut().clear();
+        a.sync(&remote);
+        assert!(!remote.holds("more"));
+        assert_eq!(a.text(&id).as_deref(), Some("more"));
+    }
+
+    #[test]
+    fn synced_again_with_the_same_content() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        a.mark(&id, false);
+        a.sync(&remote);
+        b.sync(&remote);
+        a.mark(&id, true);
+        a.sync(&remote);
+        b.sync(&remote);
+        assert!(b.marked(&id));
+        assert_eq!(b.all(), is(&[("Book", "start")]));
+        a.write(&id, "more");
+        a.sync(&remote);
+        b.sync(&remote);
+        assert_eq!(b.all(), is(&[("Book", "more")]));
+    }
+
+    #[test]
+    fn synced_again_with_other_content_keeps_the_local_one() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        a.mark(&id, false);
+        a.sync(&remote);
+        b.sync(&remote);
+        b.write(&id, "my own");
+        a.mark(&id, true);
+        a.sync(&remote);
+        b.sync(&remote);
+        a.sync(&remote);
+        assert_eq!(b.all(), is(&[("Book", "start"), ("Book (from B)", "my own")]));
+        assert_eq!(a.all(), is(&[("Book", "start")]));
+        assert!(b.marked(&id) && !remote.holds("my own"), "what was local-only stays so");
+    }
+
+    #[test]
+    fn deleted_there_while_stopped_here() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        books::remove(&a.db, &id).unwrap();
+        a.sync(&remote);
+        b.mark(&id, false);
+        b.sync(&remote);
+        assert_eq!(b.all(), is(&[("Book", "start")]));
+    }
+
+    #[test]
+    fn stopped_during_a_sync() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        a.write(&id, "from a");
+        a.sync(&remote);
+        b.unmark.set(true);
+        b.sync(&remote);
+        assert!(!b.marked(&id));
+        b.sync(&remote);
+        assert!(!remote.holds("from a"));
+
+        let (a, b, id) = pair(&remote);
+        books::remove(&a.db, &id).unwrap();
+        a.sync(&remote);
+        b.unmark.set(true);
+        b.sync(&remote);
+        assert!(b.text(&id).is_some());
+    }
+
+    #[test]
+    fn a_lost_answer_to_stopping() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        a.mark(&id, false);
+        remote.lose_answer.set(true);
+        assert_eq!(a.try_sync(&remote, "one", Mode::Full, None).unwrap_err(), OFFLINE);
+        a.mark(&id, true);
+        a.sync(&remote);
+        b.sync(&remote);
+        assert!(a.marked(&id) && b.marked(&id) && !remote.deleted(&id));
+        assert_eq!(b.all(), is(&[("Book", "start")]));
+    }
+
+    #[test]
+    fn quitting_sends_that_it_stopped_and_changes_nothing_here() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        a.mark(&id, false);
+        a.try_sync(&remote, "one", Mode::SendOnly, None).unwrap();
+        assert!(!remote.holds("start"));
+        b.try_sync(&remote, "one", Mode::SendOnly, None).unwrap();
+        assert!(b.marked(&id));
+        b.sync(&remote);
+        assert!(!b.marked(&id));
+    }
+
     // --- Interruptions and changes meanwhile ---
 
     #[test]
     fn interrupted_send_resumes() {
         let (remote, a) = (FakeRemote::default(), Device::new("A"));
         let id = books::create(&a.db, "Book", None).unwrap();
+        books::set_synced(&a.db, &id, true).unwrap();
         for n in ["1", "2", "3", "4", "5"] {
             images::add(&a.db, &id, "", &format!("{n}.png"), n.as_bytes()).unwrap();
         }
@@ -886,7 +1183,7 @@ mod tests {
         let (a, b, id) = pair(&remote);
         a.write(&id, "from a");
         // What `a` sends, put in place just before `b` writes.
-        let theirs = Doc { format: FORMAT, device: "A".into(), deleted: false, book: book_doc::read(&a.db, &id, P).unwrap() };
+        let theirs = Doc { format: FORMAT, device: "A".into(), deleted: false, stopped: false, book: book_doc::read(&a.db, &id, P).unwrap() };
         remote.race.replace(Some((id.clone(), serde_json::to_value(&theirs).unwrap())));
         b.write(&id, "from b");
         b.sync(&remote);

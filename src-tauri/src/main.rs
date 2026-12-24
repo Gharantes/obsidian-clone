@@ -264,6 +264,22 @@ fn book_remove(state: AppState, id: String) -> Option<String> {
     books::remove(&st.db, &id).err()
 }
 
+// Marks a book for syncing, or makes it local-only, on every device.
+#[tauri::command]
+fn book_synced(app: AppHandle, state: AppState, id: String, on: bool) -> Option<String> {
+    {
+        let st = state.lock().unwrap();
+        if st.claimed.contains(&id) {
+            return Some(sync_run::CLAIMED.into());
+        }
+        if let Err(e) = books::set_synced(&st.db, &id, on) {
+            return Some(e);
+        }
+    }
+    sync_run::request(&app);
+    None
+}
+
 // --- Notes and folders inside the window's book ---
 
 fn moved(r: Result<String, String>) -> Value {
@@ -653,7 +669,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
-            book_list, book_covers, book_create, book_open, book_import, book_export, book_close, book_current, book_rename, book_color, book_summary, book_tags, book_cover, book_reorder, book_remove, section_list, section_create, section_rename, section_fold, section_reorder, section_remove,
+            book_list, book_covers, book_create, book_open, book_import, book_export, book_close, book_current, book_rename, book_color, book_summary, book_tags, book_cover, book_reorder, book_remove, book_synced, section_list, section_create, section_rename, section_fold, section_reorder, section_remove,
             fs_list, fs_read, fs_write, fs_rename, fs_move, fs_remove, fs_create, fs_create_note,
             chat_list, chat_get, chat_save, chat_remove,
             settings_get, settings_set,

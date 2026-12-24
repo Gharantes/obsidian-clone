@@ -1,6 +1,6 @@
 # Syncing books between computers
 
-Status: waiting for approval
+Status: replaced on 2026-12-24 by [syncing through Cloudflare](2026-12-24-sync-design.md), which keeps its choice of books
 
 ## Why
 

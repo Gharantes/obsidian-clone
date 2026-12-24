@@ -29,10 +29,13 @@ Pick the provider and model in the AI sidebar; Settings only holds how to reach 
 
 ## Sync
 
-Your books can stay the same on all your computers, through a small service on your own Cloudflare account. See
+The books you choose can stay the same on all your computers, through a small service on your own Cloudflare account. See
 [sync-server/README.md](sync-server/README.md) to set it up, then connect each computer in **Settings → Sync**.
 
-- Everything in a book syncs, along with the library's sections and order. Settings, API keys and logins don't.
+- Books stay on this computer until you right-click one and choose *Sync this book*; ⟳ marks it. *Stop syncing* leaves
+  every computer with its own copy. Its images stay in your Cloudflare storage.
+- Chats started in the library, which have no book, don't sync. Section names do, for every section.
+- Everything in a synced book syncs, along with the library's sections and order. Settings, API keys and logins don't.
 - It syncs when the app starts, when you close a book, when you press *Sync now*, and as you quit: the app may keep
   running unseen for up to two minutes to finish sending.
 - An open book isn't changed under you: it offers an **Update** button when another computer has a newer version.

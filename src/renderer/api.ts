@@ -9,7 +9,7 @@ const { invoke, hold } = holdable(send)
 export type Entry = { path: string; name: string; folder: boolean; children?: Entry[] }
 
 // `cover` is the path of the book's cover image (see images), if it has one.
-export type Book = { id: string; ts: number; title: string; notes: number; color: string; cover: string | null; summary: string; tags: Tag[]; section: string | null }
+export type Book = { id: string; ts: number; title: string; notes: number; color: string; cover: string | null; summary: string; tags: Tag[]; section: string | null; synced: boolean }
 
 export type Tag = { name: string; color: string }
 
@@ -87,7 +87,9 @@ const books = {
   setTags: (id: string, tags: Tag[]): Promise<void> => invoke('book_tags', { id, tags }),
   // Puts the books in a section (null: the top of the library) in this order, first to last.
   reorder: (section: string | null, ids: string[]): Promise<void> => invoke('book_reorder', { section, ids }),
-  remove: (id: string): Promise<string | null> => invoke('book_remove', { id })
+  remove: (id: string): Promise<string | null> => invoke('book_remove', { id }),
+  // Marks the book for syncing, or makes it local-only: every device then keeps its own copy.
+  setSynced: (id: string, on: boolean): Promise<string | null> => invoke('book_synced', { id, on })
 }
 
 // The library's sections, in order.

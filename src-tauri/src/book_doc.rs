@@ -258,7 +258,7 @@ fn add_image(tx: &Connection, book: &str, i: &ImageRef, part: &dyn Fn(&str) -> R
 pub fn copy(tx: &Connection, book: &str, title: &str) -> Result<String, String> {
     let id = books::create(tx, title, None)?;
     tx.execute(
-        "UPDATE books SET (color, cover, summary, tags, section) = (SELECT color, cover, summary, tags, section FROM books WHERE id = ?2) WHERE id = ?1",
+        "UPDATE books SET (color, cover, summary, tags, section, synced) = (SELECT color, cover, summary, tags, section, synced FROM books WHERE id = ?2) WHERE id = ?1",
         [&id, book],
     )
     .map_err(err)?;

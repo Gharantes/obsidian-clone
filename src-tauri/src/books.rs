@@ -32,6 +32,8 @@ pub struct Book {
     pub tags: Vec<Tag>,
     // The library section the book is in; None for the top of the library.
     pub section: Option<String>,
+    // Marked for syncing; the others stay on this computer.
+    pub synced: bool,
 }
 
 // A named group of books in the library.
@@ -111,6 +113,10 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
     // And before tags (a JSON list; see parse_tags).
     if db.prepare("SELECT tags FROM books LIMIT 0").is_err() {
         db.execute_batch("ALTER TABLE books ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")?;
+    }
+    // And before syncing.
+    if db.prepare("SELECT synced FROM books LIMIT 0").is_err() {
+        db.execute_batch("ALTER TABLE books ADD COLUMN synced INTEGER NOT NULL DEFAULT 0")?;
     }
     // And before the library's order, which was most recently opened first.
     if db.prepare("SELECT pos FROM books LIMIT 0").is_err() {
@@ -234,10 +240,10 @@ pub fn random(n: u64) -> u64 {
     RandomState::new().hash_one(0) % n
 }
 
-const SELECT_BOOK: &str = "SELECT id, title, color, ts, (SELECT count(*) FROM entries WHERE book = id AND text IS NOT NULL), cover, summary, tags, section FROM books";
+const SELECT_BOOK: &str = "SELECT id, title, color, ts, (SELECT count(*) FROM entries WHERE book = id AND text IS NOT NULL), cover, summary, tags, section, synced FROM books";
 
 fn book_row(r: &rusqlite::Row) -> rusqlite::Result<Book> {
-    Ok(Book { id: r.get(0)?, title: r.get(1)?, color: r.get(2)?, ts: r.get(3)?, notes: r.get(4)?, cover: r.get(5)?, summary: r.get(6)?, tags: parse_tags(&serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default()), section: r.get(8)? })
+    Ok(Book { id: r.get(0)?, title: r.get(1)?, color: r.get(2)?, ts: r.get(3)?, notes: r.get(4)?, cover: r.get(5)?, summary: r.get(6)?, tags: parse_tags(&serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default()), section: r.get(8)?, synced: r.get(9)? })
 }
 
 // In the library's order (see reorder); new books come first.
@@ -370,7 +376,22 @@ pub fn remove_section(db: &Connection, id: &str) -> Result<(), String> {
 }
 
 // Deletes a book and all its notes.
+// Marks a book for syncing, or makes it local-only; the next sync tells the other devices.
+pub fn set_synced(db: &Connection, id: &str, on: bool) -> Result<(), String> {
+    db.execute("UPDATE books SET synced = ?2 WHERE id = ?1", params![id, on]).map_err(err)?;
+    Ok(())
+}
+
+// What sync_books has in place of the hash of a book that was made local-only and then deleted
+// before the sync service was told: the other devices must still keep it.
+pub const STOPPING: &str = "stopping";
+
 pub fn remove(db: &Connection, id: &str) -> Result<(), String> {
+    db.execute(
+        "UPDATE sync_books SET hash = ?2 WHERE book = ?1 AND hash NOT IN ('', 'stopped') AND EXISTS (SELECT 1 FROM books WHERE id = ?1 AND NOT synced)",
+        [id, STOPPING],
+    )
+    .map_err(err)?;
     db.execute("DELETE FROM books WHERE id = ?1", [id]).map_err(err)?;
     Ok(())
 }

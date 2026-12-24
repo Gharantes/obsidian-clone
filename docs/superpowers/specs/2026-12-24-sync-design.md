@@ -26,7 +26,6 @@ Points marked **(call)** are the author's decisions, not the owner's; change any
 ## Non-goals
 
 - Merging two edits of the same book, or live co-editing.
-- Choosing which books sync: all do.
 - More than one person per service.
 - Encryption against Cloudflare itself. Traffic is encrypted in transit and storage is private to the account.
 - Reclaiming space from images no book uses any more. Usage only grows; revisit when it nears the free 10 GB.
@@ -77,7 +76,23 @@ quitting it only sends, so it can't change a book under a copy of the app starte
 to be closed could mean never updating. Such a book shows a bar **(call)**: "A newer version from Laptop is
 available. [Update]".
 
-## Rules for each book
+## Only marked books
+
+Added on 2026-12-24 at the owner's request, from the [16 December design](2026-12-16-book-sync-design.md), which this one
+replaces.
+
+- Books are local-only until marked: right-click → **Sync this book**. ⟳ on the card shows it. Books received from
+  another device are marked.
+- **Stop syncing** applies everywhere: the document is replaced by one that says so, and each device keeps its copy as a
+  local-only book. If the service has a newer version, this device receives it first, so the newest one isn't lost.
+- Syncing a stopped book again: a device with the same content just marks it. One with other content keeps its own as a
+  local-only copy and receives the synced one.
+- Deleting a synced book deletes it everywhere; deleting a local-only one affects nothing else, even when it was only
+  just stopped.
+- Local-only books aren't named in the arrangement. Section names are, all of them.
+- Chats that belong to no book don't sync.
+
+## Rules for each synced book
 
 "Changed" means changed since this device last synced that book.
 

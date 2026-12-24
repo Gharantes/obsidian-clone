@@ -52,7 +52,7 @@ export function syncPage(s: Settings): Node[] {
       }
     })
     return [
-      h('p', { class: 'hint', textContent: 'Keeps your books the same on all your computers, through a small service on your own Cloudflare account. To set it up, see sync-server/README.md in the app’s repository.' }),
+      h('p', { class: 'hint', textContent: 'Keeps the books you choose the same on all your computers, through a small service on your own Cloudflare account. To set it up, see sync-server/README.md in the app’s repository.' }),
       field('Address', address),
       field('Access key', key),
       field('This device', device),
@@ -107,7 +107,7 @@ export function syncPage(s: Settings): Node[] {
   })
   const connected = () => {
     loadDevices()
-    return [h('div', { class: 'row-input' }, status, now), h('h3', { textContent: 'Devices' }), list, h('div', {}, add), added, failed]
+    return [h('div', { class: 'row-input' }, status, now), h('p', { class: 'hint', textContent: 'Only books marked with ⟳ sync. To mark one, right-click it in the library and choose Sync this book.' }), h('h3', { textContent: 'Devices' }), list, h('div', {}, add), added, failed]
   }
 
   // The form comes back when the service no longer takes the key.

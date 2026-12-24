@@ -1,5 +1,5 @@
-// How the library is arranged, as one document for syncing: the sections, and the books' order and
-// sections. Which books there are, and what's in them, is synced apart from it (see sync.rs).
+// How the library is arranged, as one document for syncing: the sections, and the synced books' order
+// and sections. Which books there are, and what's in them, is synced apart from it (see sync.rs).
 
 use crate::books;
 use crate::files::err;
@@ -18,11 +18,25 @@ pub struct Library {
 pub fn read(db: &Connection) -> Result<Library, String> {
     Ok(Library {
         sections: books::sections(db)?.into_iter().map(|s| (s.id, s.title)).collect(),
-        books: books::list(db)?.into_iter().map(|b| (b.id, b.section)).collect(),
+        books: books::list(db)?.into_iter().filter(|b| b.synced).map(|b| (b.id, b.section)).collect(),
     })
 }
 
-// Arranges the library this way. Books not here are skipped, and sections not in `l` are deleted.
+// Puts the books only `other` has into `books`, each after the one it follows there, or first.
+fn weave(books: &mut Vec<(String, Option<String>)>, other: &[(String, Option<String>)]) {
+    let mut at = 0;
+    for b in other {
+        match books.iter().position(|o| o.0 == b.0) {
+            Some(i) => at = i + 1,
+            None => {
+                books.insert(at, b.clone());
+                at += 1;
+            }
+        }
+    }
+}
+
+// Arranges the library this way. Books not here are skipped, local-only ones stay by their neighbours, and sections not in `l` are deleted.
 // Runs inside the caller's transaction.
 pub fn apply(tx: &Connection, l: &Library) -> Result<(), String> {
     for s in books::sections(tx)? {
@@ -33,7 +47,10 @@ pub fn apply(tx: &Connection, l: &Library) -> Result<(), String> {
     for (i, (id, title)) in l.sections.iter().enumerate() {
         tx.execute("INSERT INTO sections (id, title, pos) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET title = excluded.title, pos = excluded.pos", params![id, title, i as i64]).map_err(err)?;
     }
-    for (i, (id, section)) in l.books.iter().enumerate() {
+    let here: Vec<_> = books::list(tx)?.into_iter().map(|b| (b.id, b.section)).collect();
+    let mut all = l.books.clone();
+    weave(&mut all, &here);
+    for (i, (id, section)) in all.iter().enumerate() {
         tx.execute("UPDATE books SET pos = ?2, section = ?3 WHERE id = ?1", params![id, i as i64, section]).map_err(err)?;
     }
     Ok(())
@@ -58,21 +75,11 @@ pub fn combine(base: Option<&Library>, local: &Library, remote: &Library, receiv
         }
     }
 
-    // Each book from the other side goes after the one it follows there, or first. Received books
-    // were only just added at the top here, so their place is the remote one.
+    // Received books were only just added at the top here, so their place is the remote one.
     if rearranged {
         out.books.retain(|b| !(received.contains(&b.0) && has(remote, &b.0)));
     }
-    let mut at = 0;
-    for b in &other.books {
-        match out.books.iter().position(|o| o.0 == b.0) {
-            Some(i) => at = i + 1,
-            None => {
-                out.books.insert(at, b.clone());
-                at += 1;
-            }
-        }
-    }
+    weave(&mut out.books, &other.books);
 
     out.books.retain(|b| !gone.contains(&b.0));
     for (_, section) in &mut out.books {
@@ -160,12 +167,34 @@ mod tests {
     }
 
     #[test]
+    fn local_only_books_keep_their_place() {
+        let db = &test_db();
+        books::remove(db, "b").unwrap();
+        let mut ids: Vec<String> = ["1", "own", "2", "3"].iter().map(|t| books::create(db, t, None).unwrap()).collect();
+        let shelf = books::create_section(db, "Shelf").unwrap();
+        books::reorder(db, None, &ids).unwrap();
+        for i in [0, 2, 3] {
+            books::set_synced(db, &ids[i], true).unwrap();
+        }
+        let mut l = read(db).unwrap();
+        assert_eq!(l.books.iter().map(|b| &b.0).collect::<Vec<_>>(), [&ids[0], &ids[2], &ids[3]]);
+        // 3 1 2 there: here, "own" still follows 1.
+        l.books.rotate_right(1);
+        l.books[0].1 = Some(shelf);
+        apply(db, &l).unwrap();
+        ids.rotate_right(1);
+        assert_eq!(books::list(db).unwrap().into_iter().map(|b| b.id).collect::<Vec<_>>(), ids);
+    }
+
+    #[test]
     fn apply_keeps_folded() {
         let db = &test_db();
+        books::set_synced(db, "b", true).unwrap();
         let a = books::create_section(db, "A").unwrap();
         let old = books::create_section(db, "Old").unwrap();
         books::fold_section(db, &a, true).unwrap();
         let other = books::create(db, "Other", None).unwrap();
+        books::set_synced(db, &other, true).unwrap();
         books::reorder(db, Some(&old), &[other.clone()]).unwrap();
         let l = Library { sections: vec![("n".into(), "New".into()), (a.clone(), "Renamed".into())], books: vec![("b".into(), Some(a)), ("missing".into(), None), (other.clone(), None)] };
         apply(db, &l).unwrap();

@@ -89,7 +89,7 @@ export function generateCover(b: { id: string; title: string }): Promise<void> {
   })
 }
 
-function card(b: Book, covers: string[], reload: () => void, report: (e: string | null) => void, synced: () => boolean): HTMLElement {
+function card(b: Book, covers: string[], reload: () => void, report: (e: string | null) => void, connected: () => boolean): HTMLElement {
   const cover = h('div', { class: 'cover' }, h('span', { textContent: b.title }))
   cover.style.setProperty('--cover', b.color)
   if (b.cover) {
@@ -98,6 +98,7 @@ function card(b: Book, covers: string[], reload: () => void, report: (e: string 
   }
   const meta = `${b.notes} note${b.notes === 1 ? '' : 's'} · ${ago(b.ts)}`
   const el = h('div', { class: 'book', tabIndex: 0 }, cover, h('b', { textContent: b.title }), h('small', { textContent: meta }))
+  if (b.synced) el.lastElementChild!.append(h('span', { textContent: ' · ⟳', title: 'Synced with your other computers' }))
   const open = async () => report(await api.books.open(b.id))
   el.onclick = open
   el.onkeydown = (k) => {
@@ -128,11 +129,14 @@ function card(b: Book, covers: string[], reload: () => void, report: (e: string 
       { label: 'Generate cover image…', run: () => generateCover(b).then(reload) },
       ...(b.cover ? [{ label: 'Remove cover image', run: run(() => api.books.setCover(b.id, null)) }] : []),
       { label: 'Export as .zip…', run: run(() => api.books.export(b.id)) },
+      ...(!connected() ? [] : b.synced
+        ? [{ label: 'Stop syncing', run: run(async () => (confirm(`Stop syncing "${b.title}"? Each computer keeps its copy, and changes no longer travel between them.`) ? api.books.setSynced(b.id, false) : null)) }]
+        : [{ label: 'Sync this book', run: run(() => api.books.setSynced(b.id, true)) }]),
       '-',
       {
         label: 'Delete book',
         danger: true,
-        run: run(async () => (confirm(`Delete "${b.title}" and all its notes? This can't be undone; export it first to keep a copy.${synced() ? " It's also deleted on your other devices." : ''}`) ? api.books.remove(b.id) : null))
+        run: run(async () => (confirm(`Delete "${b.title}" and all its notes? This can't be undone; export it first to keep a copy.${b.synced && connected() ? " It's also deleted on your other devices." : ''}`) ? api.books.remove(b.id) : null))
       }
     ])
   return el

@@ -95,6 +95,10 @@
       .shelves :is(th, td) { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
       .shelves :is(th, td:not(:first-child)) { color: var(--muted); }
       .shelves :is(th, td):nth-child(n + 3) { white-space: nowrap; }
+      .shelves > button { margin: 14px 0 6px; }
+      .shelves td:has(> select) { padding: 0; height: 1px; } /* a height for the select to fill */
+      .shelves td select { width: 100%; height: 100%; min-width: 150px; padding: 9px 8px; border: 0; background: none; color: inherit; cursor: pointer; }
+      .shelves td select:hover { color: var(--fg); }
       .shelves tr[tabindex] { cursor: pointer; }
       .shelves tr[tabindex]:hover { background: var(--hover); }
       .shelves tr[tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

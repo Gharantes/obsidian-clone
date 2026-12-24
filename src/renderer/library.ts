@@ -97,8 +97,8 @@ const VIEWS: Record<string, string> = {
   list: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="13" width="18" height="7" rx="1"/><path d="M8 4v7M8 13v7"/></svg>'
 }
 
-// A book in the grid or list, or, given its section's name, as a row of the table.
-function card(b: Book, covers: string[], reload: () => void, report: (e: string | null) => void, connected: () => boolean, section?: string): HTMLElement {
+// A book in the grid or list, or, given what goes in its Section column, as a row of the table.
+function card(b: Book, covers: string[], reload: () => void, report: (e: string | null) => void, connected: () => boolean, section?: HTMLElement): HTMLElement {
   const cover = h('div', { class: 'cover' }, h('span', { textContent: b.title }))
   cover.style.setProperty('--cover', b.color)
   if (b.cover) {
@@ -108,7 +108,7 @@ function card(b: Book, covers: string[], reload: () => void, report: (e: string 
   const meta = `${b.notes} note${b.notes === 1 ? '' : 's'} · ${ago(b.ts)}`
   const el: HTMLElement = section === undefined
     ? h('div', { class: 'book', tabIndex: 0 }, cover, h('b', { textContent: b.title }), h('small', { textContent: meta }))
-    : h('tr', { tabIndex: 0 }, ...[b.title, section, String(b.notes), ago(b.ts)].map((textContent) => h('td', { textContent })))
+    : h('tr', { tabIndex: 0 }, ...[b.title, section, String(b.notes), ago(b.ts)].map((cell) => h('td', {}, cell)))
   if (b.synced) el.lastElementChild!.append(h('span', { textContent: ' · ⟳', title: 'Synced with your other computers' }))
   const open = async () => report(await api.books.open(b.id))
   el.onclick = open
@@ -156,7 +156,7 @@ function card(b: Book, covers: string[], reload: () => void, report: (e: string 
 // Main page: the books at the top, then each section's books, as grids of covers. Drag a book to
 // reorder it or move it into another section, and a section's header to move the section; click
 // the header to fold it. The books also show as a list, which works the same, or as a table, where
-// the section is a column and nothing drags. Plus "New book", "New section" and "Import", and a ribbon with the AI
+// the section is a column that can be changed and nothing drags. Plus "New book", "New section" and "Import", and a ribbon with the AI
 // sidebar (every book's chats) and Settings.
 export async function showLibrary(app: HTMLElement): Promise<void> {
   document.title = 'Library'
@@ -369,17 +369,31 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     return [el]
   }
 
+  // Picks a book's section; the book goes to its end.
+  const sectionPicker = (b: Book) => {
+    const pick = h('select', { ariaLabel: `Section of ${b.title}` }, h('option', { value: '', textContent: 'No section' }), ...sections.map((s) => h('option', { value: s.id, textContent: s.title })))
+    pick.value = b.section ?? ''
+    // The row would open the book.
+    pick.onclick = pick.onkeydown = (ev: Event) => ev.stopPropagation()
+    pick.onchange = async () => {
+      const section = pick.value || null
+      await api.books.reorder(section, [...books.filter((o) => o.section === section).map((o) => o.id), b.id])
+      await reload()
+    }
+    return pick
+  }
+
   // Every book as a row, in the order the shelves have them, folded sections' too.
   const table = (q: string): HTMLElement[] => {
     const rows = [null, ...sections].flatMap((s) =>
       books
         .filter((b) => b.section === (s?.id ?? null) && b.title.toLowerCase().includes(q))
-        .map((b) => card(b, covers, reload, report, () => connected, s?.title ?? ''))
+        .map((b) => card(b, covers, reload, report, () => connected, sectionPicker(b)))
     )
     if (q && !rows.length) return []
-    const add = h('tr', {}, h('td', { colSpan: 4 }, h('button', { textContent: '+ New book', onclick: () => newBook(covers) })))
+    const add = h('button', { textContent: '+ New book', onclick: () => newBook(covers) })
     const head = h('tr', {}, ...['Book', 'Section', 'Notes', 'Opened'].map((textContent) => h('th', { textContent, scope: 'col' })))
-    return [h('table', {}, h('thead', {}, head), h('tbody', {}, ...(q ? [] : [add]), ...rows))]
+    return [...(q ? [] : [add]), h('table', {}, h('thead', {}, head), h('tbody', {}, ...rows))]
   }
 
   const render = () => {

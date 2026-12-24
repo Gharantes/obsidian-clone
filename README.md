@@ -44,5 +44,8 @@ npm run test:rust  # backend unit tests
 npm run typecheck
 ```
 
+The app being developed opens your real library. To use another one, set `OBSIDIAN_CLONE_DIR` to an empty folder first,
+e.g. `$env:OBSIDIAN_CLONE_DIR = "$env:TEMP\books-dev"` in PowerShell.
+
 To publish a version (installers + in-app updates via **Settings → About → Check for updates**), see
 [RELEASE.md](RELEASE.md).

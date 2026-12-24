@@ -330,7 +330,7 @@ const MASK: &str = "••••••••";
 // The renderer never sees the stored API keys, only whether there are any.
 fn public_settings(st: &App) -> Settings {
     let mut s = st.settings.clone();
-    let keys = s.ai.apis.values_mut().map(|a| &mut a.api_key).chain([&mut s.image.openai.api_key, &mut s.pixiv.session, &mut s.reddit.session]);
+    let keys = s.ai.apis.values_mut().map(|a| &mut a.api_key).chain([&mut s.image.openai.api_key, &mut s.pixiv.session, &mut s.reddit.session, &mut s.sync.key]);
     for key in keys {
         if !key.is_empty() {
             *key = MASK.into();
@@ -360,6 +360,8 @@ fn settings_set(state: AppState, s: Settings) -> Settings {
     if s.reddit.session == MASK {
         s.reddit.session = st.settings.reddit.session.clone();
     }
+    // Changed only by connecting: the dialog may have been opened before that.
+    s.sync = st.settings.sync.clone();
     st.settings = s;
     let _ = settings::save_settings(&st.dir.join("settings.json"), &st.settings);
     public_settings(&st)
@@ -644,7 +646,11 @@ fn main() {
         .setup(move |app| {
             let paths = app.path();
             let home = paths.home_dir()?;
-            let dir = paths.config_dir()?.join("obsidian-clone");
+            // OBSIDIAN_CLONE_DIR keeps development and tests away from the real library.
+            let dir = match std::env::var_os("OBSIDIAN_CLONE_DIR") {
+                Some(dir) => PathBuf::from(dir),
+                None => paths.config_dir()?.join("obsidian-clone"),
+            };
             std::fs::create_dir_all(&dir)?;
             let file = dir.join("library.db");
             let db = books::open_db(&file)?;

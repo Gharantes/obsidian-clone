@@ -66,7 +66,8 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
     // The image server reads through connections of its own (see serve_images in main.rs): with a
     // write-ahead log they don't wait for the app's writes, and the wait is bounded when they write.
     db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-    db.busy_timeout(std::time::Duration::from_secs(10))?;
+    // Long, because receiving a big book is one long write that a note being saved has to outwait.
+    db.busy_timeout(std::time::Duration::from_secs(60))?;
     db.execute_batch(
         "PRAGMA synchronous = NORMAL;
         PRAGMA foreign_keys = ON;
@@ -176,7 +177,21 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
         "CREATE TABLE IF NOT EXISTS thumbs (
             book TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, data BLOB, PRIMARY KEY (book, folder, name),
             FOREIGN KEY (book, folder, name) REFERENCES images ON DELETE CASCADE ON UPDATE CASCADE
-        );",
+        );
+        -- The hashes of an image's parts, a JSON list (see book_doc.rs), worked out once since an
+        -- image's bytes never change. Not a column of images: setting it would rewrite the bytes.
+        CREATE TABLE IF NOT EXISTS image_parts (
+            book TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, parts TEXT NOT NULL, PRIMARY KEY (book, folder, name),
+            FOREIGN KEY (book, folder, name) REFERENCES images ON DELETE CASCADE ON UPDATE CASCADE
+        );
+        -- Each book as it was last synced; an empty hash means deleted. Not tied to books, so that
+        -- a book deleted here can be told from one never seen.
+        CREATE TABLE IF NOT EXISTS sync_books (book TEXT PRIMARY KEY, version TEXT NOT NULL, hash TEXT NOT NULL);
+        -- Image parts known to be on the sync service.
+        CREATE TABLE IF NOT EXISTS sync_parts (hash TEXT PRIMARY KEY);
+        -- 'address' of the service the above is about, 'library' (the arrangement as last synced),
+        -- 'library_version' and 'last_synced'.
+        CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     )?;
     Ok(db)
 }
@@ -510,6 +525,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("books-{:016x}", random(u64::MAX)));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn image_parts_follow_images() {
+        let db = &test_db();
+        images::add(db, "b", "", "a.png", b"one").unwrap();
+        db.execute("INSERT INTO image_parts VALUES ('b', '', 'a.png', '[]')", []).unwrap();
+        db.execute("INSERT INTO sync_books VALUES ('b', 'v1', 'h')", []).unwrap();
+        let names = || db.prepare("SELECT name FROM image_parts").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<Vec<String>, _>>().unwrap();
+        images::rename(db, "b", "a.png", "c.png").unwrap();
+        assert_eq!(names(), ["c.png"]);
+        images::remove(db, "b", "c.png").unwrap();
+        assert!(names().is_empty());
+        remove(db, "b").unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM sync_books", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "tells a deleted book from one never seen");
     }
 
     #[test]

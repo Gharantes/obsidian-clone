@@ -11,6 +11,18 @@ pub struct Settings {
     pub image: Image,
     pub pixiv: Pixiv,
     pub reddit: Reddit,
+    pub sync: Sync,
+}
+
+// The sync service this app is connected to (see sync-server); an empty address means none.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Sync {
+    pub address: String,
+    // This device's access key.
+    pub key: String,
+    // What the other devices call this one.
+    pub device: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -99,4 +111,19 @@ pub fn save_settings(file: &Path, s: &Settings) -> std::io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     fs::write(file, serde_json::to_string_pretty(s)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_without_sync_load() {
+        let file = std::env::temp_dir().join(format!("settings-{:016x}.json", crate::books::random(u64::MAX)));
+        fs::write(&file, "{}").unwrap();
+        let s = load_settings(&file);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(s.sync.address, "");
+        assert_eq!(s.ai.provider, "claude-code");
+    }
 }

@@ -49,7 +49,7 @@ pub struct Tag {
 
 // Reads a JSON list of tags. Tags saved before they had colors were plain names; those get the
 // palette's colors in turn.
-fn parse_tags(json: &serde_json::Value) -> Vec<Tag> {
+pub fn parse_tags(json: &serde_json::Value) -> Vec<Tag> {
     let Some(list) = json.as_array() else { return Vec::new() };
     list.iter()
         .enumerate()

@@ -47,7 +47,7 @@ pub fn is_video_name(name: &str) -> bool {
 }
 
 // SQLite's limit on a value's size; bigger files can't be stored.
-const MAX_BYTES: usize = 1_000_000_000;
+pub const MAX_BYTES: usize = 1_000_000_000;
 
 pub fn get(db: &Connection, book: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
     db.query_row("SELECT data FROM images WHERE book = ?1 AND folder = ?2 AND name = ?3", params![book, parent_of(path), base_name(path)], |r| r.get(0))

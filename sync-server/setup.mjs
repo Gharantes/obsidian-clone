@@ -21,7 +21,8 @@ function must(what, r) {
   process.exit(1)
 }
 
-must('Logging in', wrangler(['login']))
+// An API token is a login already.
+if (!process.env.CLOUDFLARE_API_TOKEN) must('Logging in', wrangler(['login']))
 
 const made = wrangler(['r2', 'bucket', 'create', BUCKET], { stdio: ['inherit', 'pipe', 'pipe'] })
 if (made.status !== 0 && !/already exists|10004/.test(made.stdout + made.stderr)) {

@@ -12,9 +12,11 @@ A clone of [Obsidian](https://obsidian.md), the Markdown knowledge base app, sha
   write something new, change or cut what's there, answer a question — and it edits the note itself, highlighting
   what it wrote, with **Undo** on its message. Chats are saved with the book; **History** reopens one to carry on
   where you left off. The AI sees the book outline, the notes the chat points at and the current note.
+  The ✨ button in the library lists every book's chats, and starts chats that belong to no book.
 - **AI images**: ask the AI chat for a picture and it adds one to the note as `![[name.jpg]]`.
   Right-click a book → *Generate cover image…* for an AI cover. Free by default (Pollinations, no key); see
-  [FREE_AI_OPTIONS.md](FREE_AI_OPTIONS.md#images-covers-and-pictures-in-notes). Exported zips keep images in `attachments/`.
+  [FREE_AI_OPTIONS.md](FREE_AI_OPTIONS.md#images-covers-and-pictures-in-notes). Exported zips keep images in `attachments/` and the book's AI chats
+  in a hidden `.chats.json`, and importing one brings both back.
 
 ## AI providers
 

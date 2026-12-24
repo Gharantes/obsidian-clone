@@ -65,6 +65,8 @@ pub fn err(e: impl std::fmt::Display) -> String {
 
 // Matches an entry (?2) and everything under it, in book ?1.
 const SUBTREE: &str = "book = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')";
+// Matches the chats started in those notes.
+const CHATS_UNDER: &str = "book = ?1 AND (note = ?2 OR substr(note, 1, length(?2) + 1) = ?2 || '/')";
 
 // Lists a book's entries as a tree; paths are book-relative with '/'.
 pub fn list_tree(db: &Connection, book: &str) -> Result<Vec<Entry>, String> {
@@ -115,9 +117,10 @@ fn insert(db: &Connection, book: &str, rel: &str, text: Option<&str>) -> Result<
     Ok(())
 }
 
-// Moves an entry and everything under it.
+// Moves an entry and everything under it; chats started in those notes follow.
 fn relocate(db: &Connection, book: &str, from: &str, to: &str) -> Result<(), String> {
     db.execute(&format!("UPDATE entries SET path = ?3 || substr(path, length(?2) + 1) WHERE {SUBTREE}"), params![book, from, to]).map_err(err)?;
+    db.execute(&format!("UPDATE chats SET note = ?3 || substr(note, length(?2) + 1) WHERE {CHATS_UNDER}"), params![book, from, to]).map_err(err)?;
     Ok(())
 }
 
@@ -138,6 +141,7 @@ pub fn write(db: &Connection, book: &str, rel: &str, text: &str) -> Result<(), S
 pub fn remove(db: &Connection, book: &str, rel: &str) -> Result<(), String> {
     check(rel)?;
     db.execute(&format!("DELETE FROM entries WHERE {SUBTREE}"), params![book, rel]).map_err(err)?;
+    db.execute(&format!("UPDATE chats SET note = NULL WHERE {CHATS_UNDER}"), params![book, rel]).map_err(err)?;
     Ok(())
 }
 
@@ -327,5 +331,22 @@ pub mod tests {
         insert(db, "b", "Chapter 1x", None).unwrap();
         rename_entry(db, "b", "Chapter 1", "Part").unwrap();
         assert!(exists(db, "b", "Chapter 1x").unwrap());
+    }
+
+    #[test]
+    fn chats_follow_their_note() {
+        let db = &test_db();
+        create_note(db, "b", "Part 1/Scene.md", "").unwrap();
+        create_note(db, "b", "Part 10/Scene.md", "").unwrap();
+        for (id, note) in [("one", "Part 1/Scene.md"), ("ten", "Part 10/Scene.md")] {
+            crate::chats::save(db, Some("b"), id, Some(note), "", &serde_json::json!([])).unwrap();
+        }
+        let note = |id: &str| crate::chats::list(db, Some("b")).unwrap().into_iter().find(|c| c.id == id).unwrap().note;
+        rename_entry(db, "b", "Part 1", "Act 1").unwrap();
+        assert_eq!(note("one").as_deref(), Some("Act 1/Scene.md"));
+        assert_eq!(note("ten").as_deref(), Some("Part 10/Scene.md"));
+        remove(db, "b", "Act 1").unwrap();
+        assert_eq!(note("one"), None);
+        assert_eq!(note("ten").as_deref(), Some("Part 10/Scene.md"));
     }
 }

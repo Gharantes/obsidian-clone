@@ -1,3 +1,4 @@
+use crate::chats;
 use crate::files::{bad_name, base_name, err, join_rel, parent_of};
 use crate::images;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -9,6 +10,8 @@ use zip::write::SimpleFileOptions;
 
 // Cover settings file in exported zips; the import reads it back.
 const META: &str = ".book.json";
+// The book's AI chats in exported zips.
+const CHATS: &str = ".chats.json";
 // Folder that holds a book's images in exported zips.
 const ATTACHMENTS: &str = "attachments";
 
@@ -90,10 +93,11 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
         CREATE TABLE IF NOT EXISTS image_folders (
             book TEXT NOT NULL REFERENCES books ON DELETE CASCADE, path TEXT NOT NULL, PRIMARY KEY (book, path)
         );
-        -- AI chats; `turns` is the JSON list of messages.
+        -- AI chats; `turns` is the JSON list of messages, `note` the one open when the chat started.
+        -- Chats started in the library have no book.
         CREATE TABLE IF NOT EXISTS chats (
-            book TEXT NOT NULL REFERENCES books ON DELETE CASCADE, id TEXT NOT NULL, title TEXT NOT NULL, ts INTEGER NOT NULL,
-            turns TEXT NOT NULL, PRIMARY KEY (book, id)
+            id TEXT PRIMARY KEY, book TEXT REFERENCES books ON DELETE CASCADE, note TEXT, title TEXT NOT NULL, ts INTEGER NOT NULL,
+            turns TEXT NOT NULL
         );",
     )?;
     // Databases made before covers lack the column.
@@ -169,6 +173,23 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
             }
         }
         tx.execute_batch("PRAGMA user_version = 1")?;
+        tx.commit()?;
+    }
+    // Rebuilds chats without a note column; each gets the first note it changed that's still there.
+    if db.prepare("SELECT note FROM chats LIMIT 0").is_err() {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE chats_by_id (
+                id TEXT PRIMARY KEY, book TEXT REFERENCES books ON DELETE CASCADE, note TEXT, title TEXT NOT NULL, ts INTEGER NOT NULL,
+                turns TEXT NOT NULL
+            );
+            INSERT INTO chats_by_id (id, book, note, title, ts, turns) SELECT c.id, c.book, (
+                SELECT n.value FROM json_each(iif(json_valid(c.turns), c.turns, '[]')) AS t, json_each(c.turns, t.fullkey || '.notes') AS n
+                WHERE EXISTS (SELECT 1 FROM entries WHERE book = c.book AND path = n.value) ORDER BY t.id, n.id LIMIT 1
+            ), c.title, c.ts, c.turns FROM chats AS c;
+            DROP TABLE chats;
+            ALTER TABLE chats_by_id RENAME TO chats;",
+        )?;
         tx.commit()?;
     }
     // Scaled-down copies of images, made when first shown (see images::thumb); NULL data means the
@@ -382,11 +403,12 @@ fn read_meta(meta: &str) -> Meta {
     Meta { color: get("color"), cover: get("cover"), summary: get("summary"), tags }
 }
 
-// Creates a book from imported entries, adding any missing parent folders. Returns its id.
+// Creates a book from imported entries and chats (the text of CHATS), adding any missing parent
+// folders. Returns its id.
 // Images keep the folder they were in (see attachments_folder), and folders under attachments/
 // become image folders rather than notes' folders. Embeds that name an image without its folder
 // (as in Obsidian) are pointed at its path.
-fn import(db: &Connection, title: &str, Meta { color, cover, summary, tags }: Meta, entries: Entries, imgs: Images) -> Result<String, String> {
+fn import(db: &Connection, title: &str, Meta { color, cover, summary, tags }: Meta, entries: Entries, imgs: Images, chats: &str) -> Result<String, String> {
     let tx = db.unchecked_transaction().map_err(err)?;
     let id = create(&tx, title, color.as_deref())?;
     set_summary(&tx, &id, summary.as_deref().unwrap_or(""))?;
@@ -420,6 +442,7 @@ fn import(db: &Connection, title: &str, Meta { color, cover, summary, tags }: Me
     }
     drop(add);
     images::resolve_names(&tx, &id)?;
+    chats::import(&tx, &id, chats)?;
     tx.commit().map_err(err)?;
     Ok(id)
 }
@@ -450,14 +473,15 @@ pub fn import_folder(db: &Connection, dir: &Path) -> Result<String, String> {
     let (mut entries, mut imgs) = (Vec::new(), Vec::new());
     walk(dir, "", &mut entries, &mut imgs).map_err(err)?;
     let meta = read_meta(&fs::read_to_string(dir.join(META)).unwrap_or_default());
+    let chats = fs::read_to_string(dir.join(CHATS)).unwrap_or_default();
     let title = dir.file_name().map_or("Imported".into(), |n| n.to_string_lossy());
-    import(db, &title, meta, entries, imgs)
+    import(db, &title, meta, entries, imgs, &chats)
 }
 
 // Same as import_folder for a .zip (e.g. one made by export_zip).
 pub fn import_zip(db: &Connection, file: &Path) -> Result<String, String> {
     let mut zip = zip::ZipArchive::new(File::open(file).map_err(err)?).map_err(err)?;
-    let (mut entries, mut imgs, mut meta) = (Vec::new(), Vec::new(), Meta::default());
+    let (mut entries, mut imgs, mut meta, mut chats) = (Vec::new(), Vec::new(), Meta::default(), String::new());
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).map_err(err)?;
         let Some(name) = f.enclosed_name() else { continue };
@@ -465,6 +489,8 @@ pub fn import_zip(db: &Connection, file: &Path) -> Result<String, String> {
         let mut text = String::new();
         if path == META {
             meta = f.read_to_string(&mut text).map_or_else(|_| Meta::default(), |_| read_meta(&text));
+        } else if path == CHATS {
+            chats = f.read_to_string(&mut text).map_or_else(|_| String::new(), |_| text);
         } else if path.is_empty() || path.split('/').any(|p| p.starts_with('.')) {
             continue;
         } else if f.is_dir() {
@@ -478,11 +504,11 @@ pub fn import_zip(db: &Connection, file: &Path) -> Result<String, String> {
         }
     }
     let title = file.file_stem().map_or("Imported".into(), |n| n.to_string_lossy());
-    import(db, &title, meta, entries, imgs)
+    import(db, &title, meta, entries, imgs, &chats)
 }
 
 // Writes a book as a .zip of its folders, .md notes and attachments/ images, plus its cover and
-// summary and tags in .book.json.
+// summary and tags in .book.json and its AI chats in .chats.json.
 pub fn export_zip(db: &Connection, id: &str, file: &Path) -> Result<(), String> {
     let Book { color, cover, summary, tags, .. } = get(db, id)?;
     let mut stmt = db.prepare("SELECT path, text FROM entries WHERE book = ?1 ORDER BY path").map_err(err)?;
@@ -492,6 +518,8 @@ pub fn export_zip(db: &Connection, id: &str, file: &Path) -> Result<(), String> 
     let opts = SimpleFileOptions::default();
     zip.start_file(META, opts).map_err(err)?;
     zip.write_all(serde_json::json!({ "color": color, "cover": cover, "summary": summary, "tags": tags }).to_string().as_bytes()).map_err(err)?;
+    zip.start_file(CHATS, opts).map_err(err)?;
+    zip.write_all(chats::export(db, id)?.as_bytes()).map_err(err)?;
     // Image folders as attachments/ subfolders, so empty ones are kept too.
     for folder in images::list(db, id)?.folders {
         zip.add_directory(format!("{ATTACHMENTS}/{folder}"), opts).map_err(err)?;
@@ -624,6 +652,37 @@ mod tests {
     }
 
     #[test]
+    fn old_chats_get_a_note() {
+        let file = temp_dir().join("db.sqlite");
+        let turns = r#"[{"role":"user","text":"hi"},{"role":"assistant","text":"ok","notes":["Gone.md","Here.md"]}]"#;
+        let asked = r#"[{"role":"user","text":"hi"}]"#;
+        {
+            let db = open_db(&file).unwrap();
+            db.execute_batch(
+                "DROP TABLE chats;
+                CREATE TABLE chats (
+                    book TEXT NOT NULL REFERENCES books ON DELETE CASCADE, id TEXT NOT NULL, title TEXT NOT NULL, ts INTEGER NOT NULL,
+                    turns TEXT NOT NULL, PRIMARY KEY (book, id)
+                );
+                INSERT INTO books (id, title, color, ts) VALUES ('b', 'Book', '#000', 0);
+                INSERT INTO entries (book, path, text) VALUES ('b', 'Here.md', '');",
+            )
+            .unwrap();
+            for (id, ts, turns) in [("c1", 3, turns), ("c2", 2, asked), ("bad", 1, "")] {
+                db.execute("INSERT INTO chats (book, id, title, ts, turns) VALUES ('b', ?1, 'T', ?2, ?3)", params![id, ts, turns]).unwrap();
+            }
+        }
+        for _ in 0..2 {
+            let db = open_db(&file).unwrap();
+            let all: Vec<_> = chats::list(&db, None).unwrap().into_iter().map(|c| (c.id, c.ts, c.book, c.note)).collect();
+            let b = Some("b".to_string());
+            assert_eq!(all, [("c1".into(), 3, b.clone(), Some("Here.md".into())), ("c2".into(), 2, b.clone(), None), ("bad".into(), 1, b, None)], "the first changed note that's still there");
+            assert_eq!(chats::get(&db, "c1").unwrap(), serde_json::from_str(turns).unwrap());
+            assert_eq!(chats::get(&db, "c2").unwrap(), serde_json::from_str(asked).unwrap());
+        }
+    }
+
+    #[test]
     fn import_and_export() {
         let db = &test_db();
         let dir = temp_dir().join("Old Book");
@@ -658,5 +717,40 @@ mod tests {
         assert_eq!(images::all(db, &copy).unwrap(), images::all(db, &id).unwrap(), "round-trips images");
         assert_eq!(images::list(db, &copy).unwrap(), images::list(db, &id).unwrap(), "and their folders");
         assert_eq!(list(db).unwrap().into_iter().find(|b| b.id == copy).unwrap().cover.as_deref(), Some("Part 1/Map.png"));
+    }
+
+    #[test]
+    fn chats_are_exported() {
+        let db = &test_db();
+        let turns = serde_json::json!([{ "role": "user", "text": "hi" }, { "role": "assistant", "text": "ok", "notes": ["A.md"] }]);
+        files::write(db, "b", "A.md", "").unwrap();
+        chats::save(db, Some("b"), "c", Some("A.md"), "Hi", &turns).unwrap();
+        chats::save(db, None, "free", None, "Ideas", &turns).unwrap();
+        chats::save(db, Some("b"), "odd", None, "Odd", &serde_json::json!([{ "role": "robot" }])).unwrap();
+        let zip = temp_dir().join("Book.zip");
+        export_zip(db, "b", &zip).unwrap();
+        let was = chats::list(db, Some("b")).unwrap().into_iter().find(|c| c.id == "c").unwrap();
+        for _ in 0..2 {
+            let copy = import_zip(db, &zip).unwrap();
+            let got = chats::list(db, Some(&copy)).unwrap();
+            assert_eq!(got.len(), 1, "only the book's readable chats");
+            assert_eq!((&got[0].title, got[0].ts, &got[0].note), (&was.title, was.ts, &was.note));
+            assert_ne!(got[0].id, was.id);
+            assert_eq!(chats::get(db, &got[0].id).unwrap(), Some(turns.clone()));
+        }
+        assert_eq!(chats::list(db, Some("b")).unwrap().len(), 2, "the original keeps its chats");
+    }
+
+    #[test]
+    fn damaged_chats_are_skipped() {
+        let db = &test_db();
+        let dir = temp_dir();
+        let chats_in = |json: &str| {
+            fs::write(dir.join(".chats.json"), json).unwrap();
+            chats::list(db, Some(&import_folder(db, &dir).unwrap())).unwrap().len()
+        };
+        assert_eq!(chats_in("not json"), 0);
+        let some_good = r#"[{"title":"Good","ts":1,"note":null,"turns":[{"role":"user","text":"hi"}]},{"title":"No turns","ts":1},{"title":"Bad","ts":1,"turns":[{"role":"robot"}]}]"#;
+        assert_eq!(chats_in(some_good), 1);
     }
 }

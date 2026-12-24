@@ -42,6 +42,8 @@ pub struct ImageRef {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ChatDoc {
     pub id: String,
+    // The note open when it started.
+    pub note: Option<String>,
     pub title: String,
     pub ts: i64,
     // The JSON as stored, so that it comes back exactly the same.
@@ -107,8 +109,8 @@ fn read_now(db: &Connection, book: &str) -> Result<Option<Option<Content>>, Stri
     let entries = stmt.query_map([book], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
     let mut stmt = db.prepare("SELECT path FROM image_folders WHERE book = ?1 ORDER BY path").map_err(err)?;
     let folders = stmt.query_map([book], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
-    let mut stmt = db.prepare("SELECT id, title, ts, turns FROM chats WHERE book = ?1 ORDER BY id").map_err(err)?;
-    let chats = stmt.query_map([book], |r| Ok(ChatDoc { id: r.get(0)?, title: r.get(1)?, ts: r.get(2)?, turns: r.get(3)? })).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    let mut stmt = db.prepare("SELECT id, note, title, ts, turns FROM chats WHERE book = ?1 ORDER BY id").map_err(err)?;
+    let chats = stmt.query_map([book], |r| Ok(ChatDoc { id: r.get(0)?, note: r.get(1)?, title: r.get(2)?, ts: r.get(3)?, turns: r.get(4)? })).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
 
     let mut stmt = db
         .prepare("SELECT folder, name, length(data), parts FROM images LEFT JOIN image_parts USING (book, folder, name) WHERE book = ?1 ORDER BY folder, name")
@@ -206,9 +208,9 @@ pub fn replace(tx: &Connection, book: &str, c: &Content, part: &dyn Fn(&str) -> 
     for path in &c.folders {
         add.execute(params![book, path]).map_err(err)?;
     }
-    let mut add = tx.prepare("INSERT INTO chats (book, id, title, ts, turns) VALUES (?1, ?2, ?3, ?4, ?5)").map_err(err)?;
+    let mut add = tx.prepare("INSERT INTO chats (book, id, note, title, ts, turns) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").map_err(err)?;
     for chat in &c.chats {
-        add.execute(params![book, chat.id, chat.title, chat.ts, chat.turns]).map_err(err)?;
+        add.execute(params![book, chat.id, chat.note, chat.title, chat.ts, chat.turns]).map_err(err)?;
     }
 
     let mut keep = BTreeSet::new();
@@ -261,9 +263,11 @@ pub fn copy(tx: &Connection, book: &str, title: &str) -> Result<String, String> 
     )
     .map_err(err)?;
     // In this order, since the parts refer to the images.
-    for (table, columns) in [("entries", "path, text"), ("image_folders", "path"), ("chats", "id, title, ts, turns"), ("images", "folder, name, data"), ("image_parts", "folder, name, parts")] {
+    for (table, columns) in [("entries", "path, text"), ("image_folders", "path"), ("images", "folder, name, data"), ("image_parts", "folder, name, parts")] {
         tx.execute(&format!("INSERT INTO {table} (book, {columns}) SELECT ?1, {columns} FROM {table} WHERE book = ?2"), [&id, book]).map_err(err)?;
     }
+    // A chat's id is unique across the library.
+    tx.execute("INSERT INTO chats (id, book, note, title, ts, turns) SELECT lower(hex(randomblob(16))), ?1, note, title, ts, turns FROM chats WHERE book = ?2", [&id, book]).map_err(err)?;
     Ok(id)
 }
 
@@ -286,7 +290,7 @@ mod tests {
         images::add(&db, "b", "Maps", "a.png", b"0123456789").unwrap();
         images::add_folder(&db, "b", "Empty").unwrap();
         books::set_cover(&db, "b", Some("Maps/a.png")).unwrap();
-        chats::save(&db, "b", "c1", "Chat", &json!([{ "role": "user", "text": "hi" }])).unwrap();
+        chats::save(&db, Some("b"), "c1", Some("Two.md"), "Chat", &json!([{ "role": "user", "text": "hi" }])).unwrap();
         db
     }
 
@@ -311,8 +315,10 @@ mod tests {
         assert_eq!(content(&to), c);
         assert_eq!(hash(&content(&to)), hash(&c));
         assert_eq!(images::get(&to, "b", "Maps/a.png").unwrap().unwrap(), b"0123456789");
-        replace(&to, "new", &c, &parts_of(&[b"0123456789"])).unwrap();
-        assert_eq!(read(&to, "new", P).unwrap(), Some(c), "a book that isn't here is made");
+        books::remove(&to, "b").unwrap();
+        replace(&to, "b", &c, &parts_of(&[b"0123456789"])).unwrap();
+        assert_eq!(content(&to), c, "a book that isn't here is made");
+        assert_eq!(chats::list(&to, Some("b")).unwrap()[0].note.as_deref(), Some("Two.md"));
         assert_eq!(read(&to, "nope", P).unwrap(), None);
         assert_eq!(local_part(&to, &sha256(b"89"), P).unwrap().unwrap(), b"89");
         assert_eq!(local_part(&to, &sha256(b"xx"), P).unwrap(), None);
@@ -331,7 +337,7 @@ mod tests {
         seen.push(hash(&content(db)));
         files::write(db, "b", "Two.md", "changed").unwrap();
         seen.push(hash(&content(db)));
-        chats::save(db, "b", "c2", "New", &json!([])).unwrap();
+        chats::save(db, Some("b"), "c2", None, "New", &json!([])).unwrap();
         seen.push(hash(&content(db)));
         assert_eq!(seen.iter().collect::<BTreeSet<_>>().len(), 4);
     }
@@ -409,6 +415,8 @@ mod tests {
         let mut c = read(db, &id, P).unwrap().unwrap();
         assert_eq!(c.title, "Book (from Desktop)");
         c.title = before.title.clone();
+        assert_ne!(c.chats[0].id, before.chats[0].id, "ids are unique across the library");
+        c.chats[0].id = before.chats[0].id.clone();
         assert_eq!(c, before);
         assert_eq!(images::get(db, &id, "Maps/a.png").unwrap().unwrap(), b"0123456789");
         assert_eq!(content(db), before);

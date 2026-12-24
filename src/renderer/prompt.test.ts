@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildPrompt, endSeparator, mentioned, noteName, notePaths, outline, parseReply, placeEdits } from './prompt.ts'
+import { buildPrompt, chatPlace, endSeparator, mentioned, noteName, notePaths, outline, parseReply, placeEdits } from './prompt.ts'
 
 test('book outline', () => {
   const tree = [
@@ -72,4 +72,15 @@ test('placing edits', () => {
   assert.deepEqual(placeEdits(doc, 5, 9, [{ find: '', replace: '2.' }]).changes, [{ from: 5, to: 9, insert: '2.' }], 'or the selection')
   const r = placeEdits(doc, 0, 0, [{ find: 'Three.', replace: '' }, { find: 'Two. One', replace: 'x' }, { find: 'One. Two', replace: 'y' }])
   assert.deepEqual(r, { changes: [{ from: 5, to: 13, insert: 'x' }], failed: 2 }, 'missing and overlapping edits fail')
+})
+
+test('a chat with no book', () => {
+  const p = buildPrompt({ instruction: 'and the twist?', history: [{ role: 'user', text: 'heist ideas' }], path: null, doc: '', from: 0, to: 0, book: null, outline: '', notes: [] })
+  assert.equal(p, 'Chat so far:\nUser: heist ideas\n\nUser: and the twist?')
+})
+
+test('where a chat is from', () => {
+  assert.equal(chatPlace({ bookTitle: 'Saga', note: 'Ch 2/Arrival.md' }), 'Saga · Ch 2/Arrival')
+  assert.equal(chatPlace({ bookTitle: 'Saga', note: null }), 'Saga')
+  assert.equal(chatPlace({ bookTitle: null, note: null }), 'No book')
 })

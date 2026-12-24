@@ -1,7 +1,7 @@
 name: Warm build cache
 
-# Builds the Windows app on main and saves the Rust build cache there, where release.yml (which runs
-# on tags) can restore it: a release then recompiles only the app, not every dependency.
+# Builds the app on main and saves the Rust build cache, which release.yml restores: a release then
+# recompiles only the app, not every dependency.
 on:
   push:
     branches: [main]
@@ -17,9 +17,19 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows]
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-22.04' || 'windows-latest' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install the Linux libraries
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
 
       - uses: actions/setup-node@v4
         with:
@@ -32,7 +42,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          shared-key: windows
+          shared-key: ${{ matrix.os }}
 
       - run: npm ci
 

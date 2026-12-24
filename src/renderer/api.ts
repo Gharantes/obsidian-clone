@@ -1,7 +1,7 @@
 import { convertFileSrc, invoke as send } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { holdable } from './hold.ts'
-import { buildPrompt, mentioned, outline, SYSTEM, type AiRequest, type Turn } from './prompt.ts'
+import { buildPrompt, LIBRARY_SYSTEM, mentioned, outline, SYSTEM, type AiRequest, type Turn } from './prompt.ts'
 
 const { invoke, hold } = holdable(send)
 
@@ -114,20 +114,24 @@ const files = {
   remove: (path: string): Promise<void> => invoke('fs_remove', { path })
 }
 
-// The book's AI chats, most recent first.
+// An AI chat. `note`: the one open when it started. `book`: null when it started in the library.
+export type Chat = { id: string; title: string; ts: number; note: string | null; book: string | null; bookTitle: string | null }
+
+// The book's AI chats (in the library: every chat), most recent first.
 const chats = {
-  list: (): Promise<{ id: string; title: string; ts: number }[]> => invoke('chat_list'),
+  list: (): Promise<Chat[]> => invoke('chat_list'),
   get: (id: string): Promise<Turn[] | null> => invoke('chat_get', { id }),
-  save: (id: string, title: string, turns: Turn[]): Promise<void> => invoke('chat_save', { id, title, turns }),
+  // `note` is only used the first time a chat is saved.
+  save: (id: string, title: string, turns: Turn[], note: string | null): Promise<void> => invoke('chat_save', { id, title, turns, note }),
   remove: (id: string): Promise<void> => invoke('chat_remove', { id })
 }
 
 // Builds the prompt from the book (outline, the notes the chat points at, most recent first) and
-// streams the reply as chunks.
+// streams the reply as chunks. In the library there's only the chat.
 async function generate(id: string, req: AiRequest): Promise<string | null> {
   try {
     const book = await books.current()
-    if (!book) throw new Error('Window has no book')
+    if (!book) return await invoke('ai_generate', { id, prompt: buildPrompt({ ...req, book: null, outline: '', notes: [] }), system: LIBRARY_SYSTEM })
     const tree = await files.list()
     const pointed = [req.instruction, ...[...req.history].reverse()].flatMap((t) => (typeof t === 'string' ? mentioned(t, tree) : t.role === 'user' ? mentioned(t.text, tree) : (t.notes ?? [])))
     const notes = []

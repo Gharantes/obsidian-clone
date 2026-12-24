@@ -1,6 +1,6 @@
 # Sync, part 1: the service and book sync
 
-Status: awaiting approval.
+Status: approved 2026-12-24. Changed while planning, marked **(planning)** below.
 
 ## Why
 
@@ -70,7 +70,8 @@ The library shows a small status: "Syncing 12 of 48", "Synced" or the error. Err
 
 **When it syncs:** when the app starts, when a book is closed, and on *Sync now*. On quit, the windows close at once
 and the app stays in the background for up to two minutes to finish sending **(call)**. Without that, closing the app
-from inside a book would leave its last edits on that computer. Whatever remains goes at the next start.
+from inside a book would leave its last edits on that computer. Whatever remains goes at the next start. While
+quitting it only sends, so it can't change a book under a copy of the app started meanwhile **(planning)**.
 
 **Open books:** a book open in a window is never replaced. The app reopens the last book at startup, so waiting for it
 to be closed could mean never updating. Such a book shows a bar **(call)**: "A newer version from Laptop is
@@ -92,9 +93,10 @@ available. [Update]".
 | unchanged | deleted | delete here, once it isn't open |
 | changed | deleted | keep it and send it again |
 
-- A book's content is its title, color, cover, summary, tags, section, notes, folders, images, videos and AI chats.
+- A book's content is its title, color, cover, summary, tags, notes, folders, images, videos and AI chats.
   Opening a book or having it open is not a change.
-- Section names, section order and book order sync as one small item. If both devices rearranged the library, the
+- Section names, section order, book order and which section each book is in sync as one small item. **(planning)** A
+  book's section was first part of its content, but then moving a book on both devices would have made a second copy. If both devices rearranged the library, the
   last to sync wins **(call)**: only the arrangement is at stake, never a book.
 - Folded sections, settings, API keys and logins stay on each device.
 - Books already copied to the other computer by .zip count as different books, so both copies appear.
@@ -115,6 +117,7 @@ thing, separately for each app:
 | `GET`, `PUT /v1/{app}/docs/{id}` | reads or conditionally writes one |
 | `HEAD`, `GET`, `PUT /v1/{app}/blobs/{sha256}` | checks for, reads or writes bytes |
 | `GET`, `POST /v1/devices`, `DELETE /v1/devices/{id}` | lists, adds or revokes devices |
+| `PUT /v1/devices/me` | names the calling device **(planning)** |
 
 Every request needs a device's access key: a long random value of which the service keeps only the hash. Removing a
 device stops its key; books already on that device stay there. App names, ids and hashes are validated before they
@@ -135,7 +138,8 @@ Cloudflare themselves. This repository is public, so no address, key or account 
   apply the table above again.
 - **Receiving:** download and verify all blobs into a temporary folder. Then, in one transaction, check that the book
   is still unchanged and not open, and replace it. If either check fails, nothing is written.
-- Received data is checked like an import: paths, names and media types.
+- Received data is checked before it is written: paths, names, sizes and hashes. **(planning)** Media types are not
+  checked, because imports accept files by extension and a book holding an odd one must still sync.
 - A book is deleted here only when its document explicitly says it was deleted. A missing document or a failed request
   never deletes anything.
 - Sync runs in the background on its own database connection, one at a time. A failing book doesn't stop the others.

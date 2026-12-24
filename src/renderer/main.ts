@@ -12,12 +12,12 @@ for (const type of ['dragover', 'drop'] as const)
     if (ev.dataTransfer?.types.includes('Files')) ev.preventDefault()
   })
 
+// Closing the window saves its edits first; it closes when this is done. The library needs it too:
+// once a book's page has asked to be told, Tauri leaves closing to the page, even after a reload.
+getCurrentWindow().onCloseRequested(() => saveEdits().catch(() => {}))
+
 // Each window shows either the library or one book; switching between them reloads the window.
 const root = document.getElementById('app')!
 const book = await window.api.books.current()
-if (book) {
-  showBook(root, book)
-  // The window closes when this is done.
-  getCurrentWindow().onCloseRequested(() => saveEdits().catch(() => {}))
-}
+if (book) showBook(root, book)
 else showLibrary(root)

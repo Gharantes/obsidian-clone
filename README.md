@@ -27,8 +27,16 @@ Pick the provider and model in the AI sidebar; Settings only holds how to reach 
 
 ## Sync
 
-Books can stay in step between your computers through a small service on your own Cloudflare account. See
-[sync-server/README.md](sync-server/README.md) to set it up.
+Your books can stay the same on all your computers, through a small service on your own Cloudflare account. See
+[sync-server/README.md](sync-server/README.md) to set it up, then connect each computer in **Settings → Sync**.
+
+- Everything in a book syncs, along with the library's sections and order. Settings, API keys and logins don't.
+- It syncs when the app starts, when you close a book, when you press *Sync now*, and as you quit: the app may keep
+  running unseen for up to two minutes to finish sending.
+- An open book isn't changed under you: it offers an **Update** button when another computer has a newer version.
+- When a book was changed on two computers, both versions are kept, one as "Title (from Laptop)".
+- Deleting a book deletes it on the other computers too, unless it was changed there.
+- Books copied to another computer as a .zip count as different books, so they'll appear twice.
 
 ## Develop
 

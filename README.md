@@ -25,6 +25,11 @@ A clone of [Obsidian](https://obsidian.md), the Markdown knowledge base app, sha
 
 Pick the provider and model in the AI sidebar; Settings only holds how to reach each one.
 
+## Sync
+
+Books can stay in step between your computers through a small service on your own Cloudflare account. See
+[sync-server/README.md](sync-server/README.md) to set it up.
+
 ## Develop
 
 Built with [Tauri](https://tauri.app): the UI is in `src/renderer`, the Rust backend in `src-tauri`.

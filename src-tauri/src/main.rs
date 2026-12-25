@@ -435,6 +435,12 @@ fn image_list(state: AppState, window: WebviewWindow) -> Result<images::Listing,
     in_book(&state, &window, images::list)?
 }
 
+// Every book's images, for the library's Assets page.
+#[tauri::command]
+fn image_list_all(state: AppState) -> Result<std::collections::HashMap<String, Vec<(String, String)>>, String> {
+    images::list_all(&state.lock().unwrap().db)
+}
+
 // Copies image files the user picks (and video files, with `videos`) into a folder; resolves to
 // { paths, error }, `error` listing the files that weren't added (null when all were).
 #[tauri::command]
@@ -673,7 +679,7 @@ fn main() {
             fs_list, fs_read, fs_write, fs_rename, fs_move, fs_remove, fs_create, fs_create_note,
             chat_list, chat_get, chat_save, chat_remove,
             settings_get, settings_set,
-            ai_generate, ai_cancel, ai_detect_claude, ai_models, ai_test, image_list, image_import, image_drop, image_import_pixiv, image_import_reddit, image_remove, image_move, image_folder_create, image_folder_move, image_folder_remove, image_rename, image_save,
+            ai_generate, ai_cancel, ai_detect_claude, ai_models, ai_test, image_list, image_list_all, image_import, image_drop, image_import_pixiv, image_import_reddit, image_remove, image_move, image_folder_create, image_folder_move, image_folder_remove, image_rename, image_save,
             image_generate,
             sync_run::sync_status, sync_run::sync_now, sync_run::sync_connect, sync_run::sync_devices, sync_run::sync_add_device, sync_run::sync_remove_device, sync_run::sync_update_book
         ])

@@ -159,6 +159,8 @@ const images = {
     invoke('image_generate', { id, prompt, width, height, book }),
   // `images` are [name, folder] pairs; '' is the top level.
   list: (): Promise<{ folders: string[]; images: [string, string][] }> => invoke('image_list'),
+  // Every book's [name, folder] pairs, by book id; books without images aren't there.
+  listAll: (): Promise<Record<string, [string, string][]>> => invoke('image_list_all'),
   // Asks for image files (and video files, unless `videos` is false) and copies them into the
   // folder, renaming any whose name the folder already has; `error` lists any that weren't added.
   // Videos live with the images, under the same calls.

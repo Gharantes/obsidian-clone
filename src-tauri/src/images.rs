@@ -257,6 +257,18 @@ pub fn list(db: &Connection, book: &str) -> Result<Listing, String> {
     Ok(Listing { folders, images })
 }
 
+// Every book's images and videos as (name, folder) pairs by book id, each book's in folder order.
+pub fn list_all(db: &Connection) -> Result<HashMap<String, Vec<(String, String)>>, String> {
+    let mut stmt = db.prepare("SELECT book, name, folder FROM images ORDER BY folder COLLATE NOCASE, name COLLATE NOCASE").map_err(err)?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))).map_err(err)?;
+    let mut all: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for row in rows {
+        let (book, image) = row.map_err(err)?;
+        all.entry(book).or_default().push(image);
+    }
+    Ok(all)
+}
+
 // Points the embeds in a note's text (![[path]] or ![[path|alt]]) at other images: `map` gives an
 // embedded path's replacement, if any. None when nothing changed.
 pub fn repoint_text(text: &str, map: &dyn Fn(&str) -> Option<String>) -> Option<String> {
@@ -564,6 +576,19 @@ mod tests {
         assert!(rename(db, "b", "Maps/World.png", "Other.png").unwrap_err().contains("already exists"));
         assert_eq!(rename(db, "b", "Map.png", "World.png").unwrap(), "World.png", "only the same folder clashes");
         assert!(rename(db, "b", "World.png", "a/b").is_err());
+    }
+
+    #[test]
+    fn lists_every_books_images() {
+        let db = &crate::files::tests::test_db();
+        let other = crate::books::create(db, "Other", None).unwrap();
+        add(db, "b", "Maps", "a.png", b"\x89PNG").unwrap();
+        add(db, "b", "", "z.png", b"\x89PNG").unwrap();
+        add(db, &other, "", "Map.png", b"\x89PNG").unwrap();
+        let all = list_all(db).unwrap();
+        let pair = |n: &str, f: &str| (n.to_string(), f.to_string());
+        assert_eq!(all["b"], [pair("z.png", ""), pair("a.png", "Maps")], "the top level first");
+        assert_eq!(all[&other], [pair("Map.png", "")]);
     }
 
     #[test]

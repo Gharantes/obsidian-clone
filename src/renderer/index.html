@@ -117,7 +117,8 @@
       .ribbon { width: 44px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; box-sizing: border-box; border-right: 1px solid var(--line); background: var(--bg-2); }
       .ribbon button.icon { width: 32px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 6px; }
       .ribbon button.on { background: var(--active); color: var(--fg); }
-      .ribbon .ai-toggle { margin-top: auto; }
+      .ribbon :is(.ai-toggle, .assets-toggle) { margin-top: auto; }
+      .ribbon .assets-toggle + .ai-toggle { margin-top: 0; }
       .book-view nav .extra .empty-hint { padding: 4px 12px; font-size: 13px; }
       .book-view nav { width: 260px; border-right: 1px solid var(--line); overflow: auto; background: var(--bg-2); display: flex; flex-direction: column; }
       .book-view nav .panel { flex: 1; display: flex; flex-direction: column; }
@@ -167,6 +168,12 @@
       .gallery-tile.video::after { content: ""; position: absolute; top: 8px; right: 8px; width: 22px; height: 22px; border-radius: 50%; background: #000a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M9 7v10l8-5z'/%3E%3C/svg%3E") center / 16px no-repeat; }
       .gallery-tile span { padding: 6px 8px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .gallery-page > .muted { margin-top: 16px; }
+      .assets-page > .muted { max-width: 1200px; margin: 16px auto; }
+      /* An image shown large from the library's Assets page. */
+      .backdrop:has(> .asset-view) { padding: 3vh 16px; }
+      .dialog.asset-view { width: auto; min-width: min(320px, 100%); max-height: 94vh; }
+      .asset-view h2 { overflow-wrap: anywhere; }
+      .asset-view :is(img, video) { max-width: 100%; max-height: calc(94vh - 215px); object-fit: contain; align-self: center; }
       .book-view .actions button.grid-view { flex: none; display: inline-flex; align-items: center; }
       .image-view { height: 100%; overflow: auto; box-sizing: border-box; padding: 24px; display: flex; align-items: center; justify-content: center; }
       .image-view img, .image-view video { max-width: 100%; max-height: 100%; object-fit: contain; }

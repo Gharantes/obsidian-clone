@@ -1,6 +1,6 @@
 import type { Book, Section } from './api.ts'
 import { aiButton, createAi, handChat, takeChat } from './ai.ts'
-import { GRID } from './assets.ts'
+import { createAllAssets, GRID, IMAGE_ICON } from './assets.ts'
 import { openSettings } from './settings.ts'
 import { syncStatus } from './sync.ts'
 import { ago, ask, h, modal, showMenu } from './ui.ts'
@@ -100,8 +100,8 @@ function card(b: Book, reload: () => void, report: (e: string | null) => void, c
 // Main page: the books at the top, then each section's books, as grids of covers. Drag a book to
 // reorder it or move it into another section, and a section's header to move the section; click
 // the header to fold it. The books also show as a list, which works the same, or as a table, where
-// the section is a column that can be changed and nothing drags. Plus "New book", "New section" and "Import", and a ribbon with the AI
-// sidebar (every book's chats) and Settings.
+// the section is a column that can be changed and nothing drags. Plus "New book", "New section" and "Import", and a ribbon with the Assets
+// page (every book's images), the AI sidebar (every book's chats) and Settings.
 export async function showLibrary(app: HTMLElement): Promise<void> {
   document.title = 'Library'
   app.className = 'library-view'
@@ -411,12 +411,26 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     deleted() {}
   })
   const settings = h('button', { class: 'icon', textContent: '⚙', title: 'Settings', onclick: () => openSettings() })
-  app.replaceChildren(h('aside', { class: 'ribbon' }, aiButton(ai), settings), root, ai.panel)
+  // The Assets page takes the books' place while its button is lit.
+  const assets = createAllAssets()
+  const assetsButton = h('button', { class: 'icon assets-toggle', innerHTML: IMAGE_ICON, title: 'Assets', ariaLabel: 'Assets', ariaPressed: 'false' })
+  assetsButton.onclick = () => {
+    const on = !root.hidden
+    assets.el.hidden = !on
+    root.hidden = on
+    assetsButton.classList.toggle('on', on)
+    assetsButton.ariaPressed = String(on)
+    if (on) assets.load()
+  }
+  app.replaceChildren(h('aside', { class: 'ribbon' }, assetsButton, aiButton(ai), settings), root, assets.el, ai.panel)
   document.addEventListener('keydown', (k) => {
     if (!(k.ctrlKey || k.metaKey) || k.altKey || k.shiftKey || k.key.toLowerCase() !== 'j') return
     k.preventDefault()
     ai.toggle()
   })
-  window.addEventListener('focus', reload)
+  window.addEventListener('focus', () => {
+    reload()
+    if (!assets.el.hidden) assets.load()
+  })
   await reload()
 }

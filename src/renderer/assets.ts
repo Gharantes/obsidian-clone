@@ -25,6 +25,7 @@ type AssetsOpts = {
 // What's being dragged in the list: an image or a folder, by path.
 type Dragged = { image: string } | { folder: string }
 
+export const IMAGE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/></svg>'
 export const GRID = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>'
 
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1)
@@ -500,5 +501,116 @@ export function createGallery(book: string, o: GalleryOpts) {
   filter.oninput = apply
   load()
   const el = h('div', { class: 'details-page gallery-page' }, h('header', {}, filter), sections, none)
+  return { el, load }
+}
+
+// An image or video of any book in a dialog as big as the window allows, with a button to its book.
+function showLarge(book: { id: string; title: string }, path: string, onClose: () => void) {
+  const src = api.images.url(book.id, path)
+  const error = h('p', { class: 'error' })
+  const media = isVideo(path) ? h('video', { src, controls: true, autoplay: true }) : h('img', { src, alt: baseName(path) })
+  const close = h('button', { textContent: 'Close', onclick: () => dlg.close() })
+  // On success the window reloads into the book, unless another window has it.
+  const open = h('button', { class: 'primary', textContent: 'Open book', onclick: async () => {
+    const err = await api.books.open(book.id)
+    if (err) error.textContent = err
+    else dlg.close()
+  } })
+  const dlg = modal(baseName(path), [h('p', { class: 'hint', textContent: [book.title, parentOf(path)].filter(Boolean).join(' / ') }), media, error], [close, open], onClose)
+  dlg.box.classList.add('asset-view')
+  close.focus()
+}
+
+// The library's Assets page: every book's images in one grid per book, in the library's order,
+// filtered by typing part of a book's title or an image's path. Clicking an image shows it large;
+// changing images is left to their book. load() rereads them.
+export function createAllAssets() {
+  const shelves = h('div', { class: 'shelves' })
+  const none = h('p', { class: 'muted', hidden: true })
+  const filter = h('input', { type: 'search', placeholder: 'Filter by book, folder or name', spellcheck: false })
+  const folded = new Set<string>()
+  let drawn = ''
+
+  // Unlike images, videos have no lazy loading of their own: each gets its source once in sight.
+  const sources = new WeakMap<Element, () => HTMLElement>()
+  const seen = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue
+      seen.unobserve(e.target)
+      e.target.replaceWith(sources.get(e.target)!())
+    }
+  })
+
+  const tile = (book: { id: string; title: string }, name: string, folder: string) => {
+    const path = imagePath(name, folder)
+    const video = isVideo(path)
+    const picture = video ? h('video') : preview(book.id, path)
+    if (video) {
+      sources.set(picture, () => preview(book.id, path))
+      seen.observe(picture)
+    }
+    const b = h('button', { class: `gallery-tile${video ? ' video' : ''}`, title: path }, picture, h('span', { textContent: name }))
+    b.dataset.label = `${book.title}/${path}`.toLowerCase()
+    b.onclick = () => showLarge(book, path, () => b.focus({ preventScroll: true }))
+    return b
+  }
+
+  // Shows the images the filter matches (a folded book's too) and the books that have any.
+  const apply = () => {
+    const q = filter.value.trim().toLowerCase()
+    let any = false
+    for (const s of shelves.querySelectorAll<HTMLElement>('.shelf')) {
+      const tiles = [...s.querySelectorAll<HTMLElement>('.gallery-tile')]
+      for (const t of tiles) t.hidden = !t.dataset.label!.includes(q)
+      const n = tiles.filter((t) => !t.hidden).length
+      const fold = !q && folded.has(s.dataset.id!)
+      s.hidden = !n
+      s.classList.toggle('folded', fold)
+      s.querySelector<HTMLElement>('.gallery-grid')!.hidden = fold
+      s.querySelector('small')!.textContent = q ? `${n} of ${tiles.length}` : String(n)
+      const button = s.querySelector<HTMLButtonElement>('.fold')!
+      button.title = fold ? 'Unfold' : 'Fold'
+      button.ariaExpanded = String(!fold)
+      any ||= !!n
+    }
+    none.textContent = shelves.childElementCount ? 'No image matches.' : 'No book has images yet.'
+    none.hidden = any
+  }
+
+  async function load() {
+    try {
+      const [books, sections, images] = await Promise.all([api.books.list(), api.sections.list(), api.images.listAll()])
+      const ordered = [null, ...sections].flatMap((s) => books.filter((b) => b.section === (s?.id ?? null) && images[b.id]))
+      const shown = ordered.map(({ id, title }) => ({ id, title, images: images[id] }))
+      // Unchanged: the tiles, and the pictures they loaded, stay.
+      const now = JSON.stringify(shown)
+      if (now !== drawn) {
+        drawn = now
+        seen.disconnect()
+        shelves.replaceChildren(...shown.map((b) => {
+          const head = h('div', { class: 'section-head', title: 'Click to fold or unfold' },
+            h('button', { class: 'icon fold', textContent: '▾' }),
+            h('h2', { textContent: b.title }),
+            h('small')
+          )
+          // The fold button's clicks land here too.
+          head.onclick = () => {
+            if (!folded.delete(b.id)) folded.add(b.id)
+            apply()
+          }
+          const el = h('section', { class: 'shelf' }, head, h('div', { class: 'gallery-grid' }, ...b.images.map(([name, folder]) => tile(b, name, folder))))
+          el.dataset.id = b.id
+          return el
+        }))
+      }
+      apply()
+    } catch (err) {
+      none.textContent = `Couldn't load the assets: ${err instanceof Error ? err.message : err}`
+      none.hidden = false
+    }
+  }
+
+  filter.oninput = apply
+  const el = h('div', { class: 'library assets-page', hidden: true }, h('header', {}, h('h1', { textContent: 'Assets' }), filter), none, shelves)
   return { el, load }
 }

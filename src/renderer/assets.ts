@@ -1,5 +1,6 @@
 import { movePath, parentOf } from './explorer.ts'
 import { isVideo, videoPreview } from './media.ts'
+import { imagePicker } from './settings.ts'
 import { imageTab } from './tabs.ts'
 import { ask, h, modal, showMenu, type MenuItem } from './ui.ts'
 
@@ -68,6 +69,41 @@ export async function pickImage(book: string, title: string, current: string | n
     const body = images.length ? [filter, grid, none] : [h('p', { class: 'muted', textContent: 'This book has no images yet. Add some in the Assets panel, or generate them with AI.' })]
     const dlg = modal(title, body, [h('button', { textContent: 'Cancel', onclick: () => dlg.close() })], () => resolve(chosen))
     if (images.length) filter.focus()
+  })
+}
+
+// Asks for a description and draws an image into the book's top level; resolves to its path, or
+// null when cancelled.
+export function generateImage(title: string, width: number, height: number, prompt = '', book?: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    let made: string | null = null
+    const job = crypto.randomUUID()
+    const input = h('input', { value: prompt, placeholder: 'Describe the image' })
+    const source = imagePicker()
+    const status = h('p', { class: 'hint', textContent: 'Takes about 10 seconds.' })
+    const draw = async () => {
+      if (!input.value.trim()) return input.focus()
+      go.disabled = input.disabled = source.disabled = true
+      status.className = 'hint'
+      status.textContent = 'Drawing…'
+      const r = await api.images.generate(job, input.value.trim(), width, height, book)
+      go.disabled = input.disabled = source.disabled = false
+      if ('error' in r) {
+        status.className = 'error'
+        status.textContent = r.error
+        return
+      }
+      made = r.path
+      dlg.close()
+    }
+    const go = h('button', { class: 'primary', textContent: 'Generate', onclick: draw })
+    input.onkeydown = (k) => {
+      if (k.key === 'Enter') draw()
+    }
+    const cancel = h('button', { textContent: 'Cancel', onclick: () => dlg.close() })
+    const dlg = modal(title, [input, h('label', { class: 'field' }, h('span', { textContent: 'Image source' }), source), status], [cancel, go], () => (api.ai.cancel(job), resolve(made)))
+    input.focus()
+    input.select()
   })
 }
 
@@ -237,6 +273,18 @@ export function createAssets(o: AssetsOpts) {
     load()
   }
 
+  // Generated images land in the top level, so one made for a folder is then moved there.
+  async function generateInto(folder: string) {
+    const path = await generateImage('Generate image', 1024, 768)
+    if (!path) return
+    if (folder) {
+      const r = await api.images.move(path, folder)
+      if ('error' in r) alert(r.error)
+      else reveal(folder)
+    }
+    load()
+  }
+
   // Asks for a pixiv link and downloads the artwork's images into folder/<artwork id>. The dialog
   // stays open with the error when nothing came down; pages that failed alone are listed after.
   const addFromPixiv = (folder: string) =>
@@ -350,6 +398,7 @@ export function createAssets(o: AssetsOpts) {
     { label: 'Add images or videos…', run: () => addImages(path) },
     { label: 'Add from pixiv…', run: () => addFromPixiv(path) },
     { label: 'Add from Reddit…', run: () => addFromReddit(path) },
+    { label: 'Generate image…', run: () => generateInto(path) },
     { label: 'New folder', run: () => newFolder(path) },
     '-',
     { label: 'Rename…', run: () => renameFolder(path) },
@@ -371,6 +420,7 @@ export function createAssets(o: AssetsOpts) {
       { label: 'Add images or videos…', run: () => addImages('') },
       { label: 'Add from pixiv…', run: () => addFromPixiv('') },
       { label: 'Add from Reddit…', run: () => addFromReddit('') },
+      { label: 'Generate image…', run: () => generateInto('') },
       { label: 'New folder', run: () => newFolder('') }
     ])
   dropTarget(list, '')

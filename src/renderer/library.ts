@@ -1,25 +1,11 @@
 import type { Book, Section } from './api.ts'
 import { aiButton, createAi, handChat, takeChat } from './ai.ts'
 import { GRID } from './assets.ts'
-import { openSettings, imagePicker } from './settings.ts'
+import { openSettings } from './settings.ts'
 import { syncStatus } from './sync.ts'
 import { ago, ask, h, modal, showMenu } from './ui.ts'
 
 const { api } = window
-
-// Picks a cover color; resolves to the color or null when cancelled.
-export function pickCover(title: string, covers: string[], current?: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    let chosen: string | null = null
-    const swatches = h('div', { class: 'swatches' })
-    for (const c of covers) {
-      const b = h('button', { class: c === current ? 'on' : '', title: c, onclick: () => ((chosen = c), dlg.close()) })
-      b.style.background = c
-      swatches.append(b)
-    }
-    const dlg = modal(title, [swatches], [h('button', { textContent: 'Cancel', onclick: () => dlg.close() })], () => resolve(chosen))
-  })
-}
 
 // New book dialog: title plus cover color; creating it opens the book.
 async function newBook(covers: string[]): Promise<void> {
@@ -57,39 +43,6 @@ async function newBook(covers: string[]): Promise<void> {
   input.focus()
 }
 
-// Asks for a description and draws a cover image for the book; resolves when done or cancelled.
-export function generateCover(b: { id: string; title: string }): Promise<void> {
-  return new Promise((resolve) => {
-    const job = crypto.randomUUID()
-    const input = h('input', { value: `Book cover illustration for "${b.title}", no text` })
-    const source = imagePicker()
-    const status = h('p', { class: 'hint', textContent: 'Takes about 10 seconds.' })
-    const draw = async () => {
-      if (!input.value.trim()) return input.focus()
-      go.disabled = input.disabled = source.disabled = true
-      status.className = 'hint'
-      status.textContent = 'Drawing…'
-      const r = await api.images.generate(job, input.value.trim(), 768, 1024, b.id)
-      go.disabled = input.disabled = source.disabled = false
-      if ('error' in r) {
-        status.className = 'error'
-        status.textContent = r.error
-        return
-      }
-      await api.books.setCover(b.id, r.path)
-      dlg.close()
-    }
-    const go = h('button', { class: 'primary', textContent: 'Generate', onclick: draw })
-    input.onkeydown = (k) => {
-      if (k.key === 'Enter') draw()
-    }
-    const cancel = h('button', { textContent: 'Cancel', onclick: () => dlg.close() })
-    const dlg = modal('Generate cover image', [input, h('label', { class: 'field' }, h('span', { textContent: 'Image source' }), source), status], [cancel, go], () => (api.ai.cancel(job), resolve()))
-    input.focus()
-    input.select()
-  })
-}
-
 // The library's views and their icons, in the order of the buttons in its header.
 const VIEWS: Record<string, string> = {
   grid: GRID,
@@ -98,7 +51,7 @@ const VIEWS: Record<string, string> = {
 }
 
 // A book in the grid or list, or, given what goes in its Section column, as a row of the table.
-function card(b: Book, covers: string[], reload: () => void, report: (e: string | null) => void, connected: () => boolean, section?: HTMLElement): HTMLElement {
+function card(b: Book, reload: () => void, report: (e: string | null) => void, connected: () => boolean, section?: HTMLElement): HTMLElement {
   const cover = h('div', { class: 'cover' }, h('span', { textContent: b.title }))
   cover.style.setProperty('--cover', b.color)
   if (b.cover) {
@@ -130,15 +83,6 @@ function card(b: Book, covers: string[], reload: () => void, report: (e: string 
         run: () =>
           ask('Rename book', { value: b.title, ok: 'Rename', check: (v) => api.books.rename(b.id, v) }).then(reload)
       },
-      {
-        label: 'Change cover…',
-        run: run(async () => {
-          const c = await pickCover('Cover color', covers, b.color)
-          if (c) await api.books.setColor(b.id, c)
-        })
-      },
-      { label: 'Generate cover image…', run: () => generateCover(b).then(reload) },
-      ...(b.cover ? [{ label: 'Remove cover image', run: run(() => api.books.setCover(b.id, null)) }] : []),
       { label: 'Export as .zip…', run: run(() => api.books.export(b.id)) },
       ...(!connected() ? [] : b.synced
         ? [{ label: 'Stop syncing', run: run(async () => (confirm(`Stop syncing "${b.title}"? Each computer keeps its copy, and changes no longer travel between them.`) ? api.books.setSynced(b.id, false) : null)) }]
@@ -335,7 +279,7 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     grid.dataset.section = section?.id ?? ''
     if (!folded) {
       const cards = shown.map((b) => {
-        const el = card(b, covers, reload, report, () => connected)
+        const el = card(b, reload, report, () => connected)
         if (!q) draggableBook(el, b.id)
         return el
       })
@@ -388,7 +332,7 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     const rows = [null, ...sections].flatMap((s) =>
       books
         .filter((b) => b.section === (s?.id ?? null) && b.title.toLowerCase().includes(q))
-        .map((b) => card(b, covers, reload, report, () => connected, sectionPicker(b)))
+        .map((b) => card(b, reload, report, () => connected, sectionPicker(b)))
     )
     if (q && !rows.length) return []
     const add = h('button', { textContent: '+ New book', onclick: () => newBook(covers) })

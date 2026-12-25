@@ -14,7 +14,7 @@ A clone of [Obsidian](https://obsidian.md), the Markdown knowledge base app, sha
   where you left off. The AI sees the book outline, the notes the chat points at and the current note.
   The ✨ button in the library lists every book's chats, and starts chats that belong to no book.
 - **AI images**: ask the AI chat for a picture and it adds one to the note as `![[name.jpg]]`.
-  Right-click a book → *Generate cover image…* for an AI cover. Free by default (Pollinations, no key); see
+  In a book's **Assets** panel, right-click → *Generate image…* to add one there; a book's cover is set on its **Details** page. Free by default (Pollinations, no key); see
   [FREE_AI_OPTIONS.md](FREE_AI_OPTIONS.md#images-covers-and-pictures-in-notes). Exported zips keep images in `attachments/` and the book's AI chats
   in a hidden `.chats.json`, and importing one brings both back.
 

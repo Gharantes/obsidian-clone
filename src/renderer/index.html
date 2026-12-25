@@ -74,6 +74,8 @@
       .cover.image span { display: none; }
       .book:hover .cover, .book:focus-visible .cover { transform: translateY(-4px); box-shadow: 0 4px 8px #0002, 0 16px 30px #0003; }
       .book:focus-visible .cover { outline: 2px solid var(--accent); outline-offset: 3px; }
+      [data-view=grid] .book.synced:not(.ghost) .cover { box-shadow: 0 0 0 1px #3b9effb3, 0 0 18px #3b9eff80; }
+      [data-view=grid] .book.synced:not(.ghost):is(:hover, :focus-visible) .cover { box-shadow: 0 0 0 1px #3b9eff, 0 0 26px #3b9effb3; }
       .book.add .cover { background: none; border: 2px dashed var(--line); box-shadow: none; color: var(--muted); }
       .book.add .cover::before { display: none; }
       .book.add .cover span { font-family: system-ui, sans-serif; font-size: 44px; font-weight: 300; text-shadow: none; }

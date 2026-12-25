@@ -182,11 +182,19 @@ fn record(db: &Connection, book: &str, version: &str, hash: &str) -> Result<(), 
     Ok(())
 }
 
+// Has the images a book may have on the service looked at by Pass::clean.
+fn clean_later(db: &Connection, book: &str) -> Result<(), String> {
+    db.execute("INSERT OR IGNORE INTO sync_cleanup (book) VALUES (?1)", [book]).map_err(err)?;
+    Ok(())
+}
+
 // `record` for a book's content. The snippets' notes are kept too, for merge_snippets.
 fn record_content(db: &Connection, book: &str, version: &str, content: &Content) -> Result<(), String> {
     if book == books::SNIPPETS {
         set_state(db, books::SNIPPETS, &serde_json::to_string(&content.entries).map_err(err)?)?;
     }
+    // It's synced, so its images there are in use.
+    db.execute("DELETE FROM sync_cleanup WHERE book = ?1", [book]).map_err(err)?;
     record(db, book, version, &book_doc::hash(content))
 }
 
@@ -265,15 +273,11 @@ pub fn run(db: &Connection, remote: &dyn Remote, host: &dyn Host, cache: &Path, 
     // What was synced with one service says nothing about another.
     if state(db, "address")?.as_deref() != Some(address) {
         let tx = immediate(db)?;
-        tx.execute_batch("DELETE FROM sync_books; DELETE FROM sync_parts; DELETE FROM sync_sending; DELETE FROM sync_state;").map_err(err)?;
+        tx.execute_batch("DELETE FROM sync_books; DELETE FROM sync_cleanup; DELETE FROM sync_sending; DELETE FROM sync_state;").map_err(err)?;
         set_state(&tx, "address", address)?;
         tx.commit().map_err(err)?;
     }
     let versions = remote.list()?;
-    // A service without documents may have been emptied, images included.
-    if versions.is_empty() {
-        db.execute("DELETE FROM sync_parts", []).map_err(err)?;
-    }
     let mut all: BTreeSet<String> = versions.keys().cloned().collect();
     all.extend(ids(db, "SELECT id FROM books WHERE synced UNION SELECT book FROM sync_books")?);
     // An id is also part of the address the book's images are shown from.
@@ -292,6 +296,16 @@ pub fn run(db: &Connection, remote: &dyn Remote, host: &dyn Host, cache: &Path, 
     if only.is_none() && !host.cancelled() {
         if let Err(e) = pass.sync_library() {
             pass.failed(None, e)?;
+        }
+        for id in ids(db, "SELECT book FROM sync_cleanup")? {
+            if let Err(e) = pass.clean(&id) {
+                pass.failed(books::title(db, &id).ok(), e)?;
+            }
+        }
+        if mode == Mode::Full {
+            if let Err(e) = pass.move_images() {
+                pass.failed(None, e)?;
+            }
         }
     }
     host.progress(all.len(), all.len());
@@ -351,6 +365,10 @@ impl Pass<'_> {
         let Some((version, body)) = self.remote.get_doc(id)? else { return Ok(Outcome::Again) };
         let (from, told) = parse_doc(id, &body)?;
         let theirs = told.hash();
+        // Whoever wrote that may not have got to it.
+        if !matches!(told, Told::Book(_)) {
+            clean_later(self.db, id)?;
+        }
         // It's what this device sent last, though the answer didn't arrive: nobody else's change.
         let sent: Option<String> = self.db.query_row("SELECT hash FROM sync_sending WHERE book = ?1", [id], |r| r.get(0)).optional().map_err(err)?;
         if sent.as_deref() == Some(&theirs) {
@@ -451,17 +469,15 @@ impl Pass<'_> {
         let hash = told.hash();
         let (deleted, stopped) = (matches!(told, Told::Deleted), matches!(told, Told::Stopped));
         let content = if let Told::Book(content) = told { Some(content) } else { None };
-        for part in content.iter().flat_map(|c| &c.images).flat_map(|i| &i.parts) {
-            let known: Option<i64> = self.db.query_row("SELECT 1 FROM sync_parts WHERE hash = ?1", [part], |r| r.get(0)).optional().map_err(err)?;
-            if known.is_some() {
-                continue;
-            }
+        let absent = content.as_ref().map_or(Ok(vec![]), |c| self.absent(id, c))?;
+        // First, in case this is interrupted: by the time it goes on, the book may be local-only or gone.
+        if content.is_none() || !absent.is_empty() {
+            clean_later(self.db, id)?;
+        }
+        for part in &absent {
             self.check_running()?;
-            if !self.remote.has_blob(part)? {
-                let Some(data) = book_doc::local_part(self.db, part, self.part)? else { return Ok(Outcome::Again) };
-                self.remote.put_blob(part, data)?;
-            }
-            self.db.execute("INSERT OR IGNORE INTO sync_parts (hash) VALUES (?1)", [part]).map_err(err)?;
+            let Some(data) = book_doc::local_part(self.db, part, self.part)? else { return Ok(Outcome::Again) };
+            self.remote.put_blob(id, part, data)?;
         }
         let doc = Doc { format: FORMAT, device: self.device.into(), deleted, stopped, book: content };
         self.db.execute("INSERT OR REPLACE INTO sync_sending (book, hash) VALUES (?1, ?2)", [id, &hash]).map_err(err)?;
@@ -478,6 +494,68 @@ impl Pass<'_> {
                 Ok(Outcome::Again)
             }
         }
+    }
+
+    // The parts of the book's images that the service doesn't have, each once.
+    fn absent(&self, id: &str, content: &Content) -> Result<Vec<String>, String> {
+        let mut parts: BTreeSet<String> = content.images.iter().flat_map(|i| i.parts.iter().cloned()).collect();
+        if !parts.is_empty() {
+            let there = self.remote.blobs(id)?;
+            parts.retain(|p| !there.contains(p));
+        }
+        Ok(parts.into_iter().collect())
+    }
+
+    // Deletes a book's images from the service if it isn't synced anymore.
+    fn clean(&self, id: &str) -> Result<(), String> {
+        self.check_running()?;
+        let marked: Option<bool> = self.db.query_row("SELECT synced FROM books WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(err)?;
+        // Still being sent, or what became of it elsewhere has yet to be applied here.
+        if marked == Some(true) {
+            return Ok(());
+        }
+        let synced = match self.remote.get_doc(id)? {
+            // One that can't be read may name them; its own sync says what's wrong.
+            Some((_, body)) => match parse_doc(id, &body) {
+                Ok((_, told)) => matches!(told, Told::Book(_)),
+                Err(_) => return Ok(()),
+            },
+            None => false,
+        };
+        if !synced {
+            self.remote.delete_blobs(id)?;
+        }
+        self.db.execute("DELETE FROM sync_cleanup WHERE book = ?1", [id]).map_err(err)?;
+        Ok(())
+    }
+
+    // Books used to share their images on the service. Gives each synced book its own, once, and
+    // then deletes the shared ones, among them those of books no longer synced.
+    fn move_images(&self) -> Result<(), String> {
+        if state(self.db, "images_by_book")?.is_some() {
+            return Ok(());
+        }
+        let versions = self.remote.list()?;
+        for id in versions.keys().filter(|id| *id != LIBRARY) {
+            let Some((_, body)) = self.remote.get_doc(id)? else { return Ok(()) };
+            // Its images can't be known, so nothing may be deleted; its own sync says what's wrong.
+            let Ok((_, told)) = parse_doc(id, &body) else { return Ok(()) };
+            let Told::Book(content) = told else { continue };
+            for part in self.absent(id, &content)? {
+                fs::create_dir_all(self.cache).map_err(err)?;
+                self.fetch_part(id, &part)?;
+                let file = self.cache.join(&part);
+                self.remote.put_blob(id, &part, fs::read(&file).map_err(err)?)?;
+                let _ = fs::remove_file(file);
+            }
+        }
+        self.check_running()?;
+        // Something changed meanwhile: it's looked at again next time.
+        if self.remote.list()? != versions {
+            return Ok(());
+        }
+        self.remote.delete_old_blobs()?;
+        set_state(self.db, "images_by_book", "1")
     }
 
     // Once the app quits, another copy of it may have been started and be showing the book, which
@@ -499,7 +577,7 @@ impl Pass<'_> {
         fs::create_dir_all(self.cache).map_err(err)?;
         let parts = book_doc::missing(self.db, id, theirs)?;
         for part in &parts {
-            self.fetch_part(part)?;
+            self.fetch_part(id, part)?;
         }
 
         let Some(_claim) = self.host.claim(id) else {
@@ -535,9 +613,6 @@ impl Pass<'_> {
         if let Some(entries) = merged {
             book_doc::replace(&tx, id, &Content { entries, ..theirs.clone() }, &cached)?;
         }
-        for part in theirs.images.iter().flat_map(|i| &i.parts) {
-            tx.execute("INSERT OR IGNORE INTO sync_parts (hash) VALUES (?1)", [part]).map_err(err)?;
-        }
         // Last, as writing a big book takes a while.
         self.check_running()?;
         tx.commit().map_err(err)?;
@@ -551,7 +626,7 @@ impl Pass<'_> {
     }
 
     // Puts a part in the cache, from an image here if one has it.
-    fn fetch_part(&self, hash: &str) -> Result<(), String> {
+    fn fetch_part(&self, id: &str, hash: &str) -> Result<(), String> {
         let file = self.cache.join(hash);
         if fs::read(&file).is_ok_and(|data| book_doc::sha256(&data) == hash) {
             return Ok(());
@@ -559,7 +634,7 @@ impl Pass<'_> {
         self.check_running()?;
         let data = match book_doc::local_part(self.db, hash, self.part)? {
             Some(data) => data,
-            None => self.remote.get_blob(hash)?,
+            None => self.remote.get_blob(id, hash)?,
         };
         if book_doc::sha256(&data) != hash {
             return Err("An image arrived damaged. It will be tried again next time.".into());
@@ -649,7 +724,9 @@ mod tests {
     #[derive(Default)]
     struct FakeRemote {
         docs: RefCell<BTreeMap<String, (String, Vec<u8>)>>,
-        blobs: RefCell<BTreeMap<String, Vec<u8>>>,
+        // By book and hash; those from before they were kept by book have "" for the book.
+        blobs: RefCell<BTreeMap<(String, String), Vec<u8>>>,
+        delete_fails: Cell<bool>,
         versions: Cell<u32>,
         puts: Cell<usize>,
         gets: Cell<usize>,
@@ -690,23 +767,34 @@ mod tests {
             }
             Ok(Some(version))
         }
-        fn has_blob(&self, hash: &str) -> Result<bool, String> {
-            Ok(self.blobs.borrow().contains_key(hash))
+        fn blobs(&self, id: &str) -> Result<BTreeSet<String>, String> {
+            Ok(self.blobs.borrow().keys().filter(|(book, _)| book == id).map(|(_, hash)| hash.clone()).collect())
         }
-        fn put_blob(&self, hash: &str, data: Vec<u8>) -> Result<(), String> {
+        fn delete_blobs(&self, id: &str) -> Result<(), String> {
+            if self.delete_fails.get() {
+                return Err(OFFLINE.into());
+            }
+            self.blobs.borrow_mut().retain(|(book, _), _| book != id);
+            Ok(())
+        }
+        fn delete_old_blobs(&self) -> Result<(), String> {
+            self.delete_blobs("")
+        }
+        fn put_blob(&self, id: &str, hash: &str, data: Vec<u8>) -> Result<(), String> {
             if self.put_limit.get() == Some(self.puts.get()) {
                 return Err("broken".into());
             }
             self.puts.set(self.puts.get() + 1);
-            self.blobs.borrow_mut().insert(hash.into(), data);
+            self.blobs.borrow_mut().insert((id.into(), hash.into()), data);
             Ok(())
         }
-        fn get_blob(&self, hash: &str) -> Result<Vec<u8>, String> {
+        fn get_blob(&self, id: &str, hash: &str) -> Result<Vec<u8>, String> {
             if self.get_limit.get() == Some(self.gets.get()) {
                 return Err("broken".into());
             }
             self.gets.set(self.gets.get() + 1);
-            self.blobs.borrow().get(hash).cloned().ok_or("no such blob".into())
+            let blobs = self.blobs.borrow();
+            blobs.get(&(id.into(), hash.into())).or_else(|| blobs.get(&(String::new(), hash.into()))).cloned().ok_or("no such blob".into())
         }
     }
 
@@ -1200,6 +1288,97 @@ mod tests {
         assert!(b.marked(&id));
         b.sync(&remote);
         assert!(!b.marked(&id));
+    }
+
+    // --- Images on the service ---
+
+    #[test]
+    fn stopping_or_deleting_deletes_its_images_only() {
+        for delete in [false, true] {
+            let remote = FakeRemote::default();
+            let (a, b, id) = pair(&remote);
+            // Another book with the very same image.
+            let other = a.add("Book");
+            a.sync(&remote);
+            assert_eq!(remote.blobs.borrow().len(), 2);
+            if delete { books::remove(&a.db, &id).unwrap() } else { a.mark(&id, false) }
+            a.sync(&remote);
+            assert!(remote.blobs(&id).unwrap().is_empty());
+            assert_eq!(remote.blobs(&other).unwrap().len(), 1);
+            b.sync(&remote);
+            assert_eq!(b.hash(&other), a.hash(&other));
+            assert_eq!(b.hash(&id).is_some(), !delete, "a stopped book keeps its images here");
+        }
+    }
+
+    #[test]
+    fn synced_again_sends_its_images_again() {
+        let remote = FakeRemote::default();
+        let (a, _, id) = pair(&remote);
+        a.mark(&id, false);
+        a.sync(&remote);
+        a.mark(&id, true);
+        a.sync(&remote);
+        let c = Device::new("C");
+        c.sync(&remote);
+        assert_eq!(c.hash(&id), a.hash(&id));
+    }
+
+    #[test]
+    fn interrupted_deletion_of_images_is_tried_again() {
+        let remote = FakeRemote::default();
+        let (a, _, id) = pair(&remote);
+        books::remove(&a.db, &id).unwrap();
+        remote.delete_fails.set(true);
+        assert_eq!(a.try_sync(&remote, "one", Mode::Full, None).unwrap_err(), OFFLINE);
+        assert!(remote.deleted(&id) && !remote.blobs(&id).unwrap().is_empty());
+        remote.delete_fails.set(false);
+        a.sync(&remote);
+        assert!(remote.blobs(&id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stopped_before_it_was_all_sent() {
+        for delete in [false, true] {
+            let (remote, a) = (FakeRemote::default(), Device::new("A"));
+            let id = a.add("Book");
+            images::add(&a.db, &id, "", "b.png", b"more").unwrap();
+            remote.put_limit.set(Some(1));
+            a.try_sync(&remote, "one", Mode::Full, None).unwrap();
+            assert_eq!(remote.blobs(&id).unwrap().len(), 1);
+            if delete { books::remove(&a.db, &id).unwrap() } else { a.mark(&id, false) }
+            a.sync(&remote);
+            assert!(remote.blobs(&id).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn shared_images_become_each_books_own() {
+        let remote = FakeRemote::default();
+        let (a, b, id) = pair(&remote);
+        let hash = remote.blobs(&id).unwrap().pop_first().unwrap();
+        // As it was before, with an image left by a book that's gone.
+        let shared = || {
+            let data = remote.blobs.borrow_mut().remove(&(id.clone(), hash.clone())).unwrap();
+            remote.blobs.borrow_mut().extend([((String::new(), hash.clone()), data), ((String::new(), "left".into()), vec![1])]);
+        };
+        shared();
+        a.db.execute("DELETE FROM sync_state WHERE key = 'images_by_book'", []).unwrap();
+        // One document that can't be read: its images may be among them.
+        remote.set_doc("0new", "x", serde_json::json!({ "format": 2 }));
+        a.try_sync(&remote, "one", Mode::Full, None).unwrap();
+        assert_eq!(remote.blobs("").unwrap().len(), 2);
+        remote.docs.borrow_mut().remove("0new");
+        a.sync(&remote);
+        assert!(remote.blobs("").unwrap().is_empty());
+        assert_eq!(remote.blobs(&id).unwrap().len(), 1);
+        // By a device without the book, which gets it from the shared ones.
+        shared();
+        let c = Device::new("C");
+        c.sync(&remote);
+        assert_eq!(c.hash(&id), b.hash(&id));
+        assert!(remote.blobs("").unwrap().is_empty());
+        assert_eq!(remote.blobs(&id).unwrap().len(), 1);
     }
 
     // --- Interruptions and changes meanwhile ---

@@ -4,11 +4,12 @@ use crate::files::err;
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 pub const OFFLINE: &str = "Couldn't reach the sync service. Your changes are safe here and will sync later.";
 pub const KEY_REFUSED: &str = "The sync service refused this device's access key. Paste a new one in Settings → Sync.";
+const OUTDATED: &str = "The sync service needs an update to keep images by book. Run \"npm run setup\" in the sync-server folder.";
 const NOT_THE_SERVICE: &str = "That address doesn't answer like the sync service. Check it in Settings → Sync.";
 
 // The sync service, as sync.rs uses it. Not async: a pass holds a database connection throughout,
@@ -21,9 +22,14 @@ pub trait Remote {
     // Replaces version `base` (None: there must be no document yet); returns the new version, or
     // None when someone else wrote first.
     fn put_doc(&self, id: &str, body: &[u8], base: Option<&str>) -> Result<Option<String>, String>;
-    fn has_blob(&self, hash: &str) -> Result<bool, String>;
-    fn put_blob(&self, hash: &str, data: Vec<u8>) -> Result<(), String>;
-    fn get_blob(&self, hash: &str) -> Result<Vec<u8>, String>;
+    // The hashes of the blobs a document has. Each document has its own.
+    fn blobs(&self, id: &str) -> Result<BTreeSet<String>, String>;
+    fn put_blob(&self, id: &str, hash: &str, data: Vec<u8>) -> Result<(), String>;
+    fn get_blob(&self, id: &str, hash: &str) -> Result<Vec<u8>, String>;
+    // Deletes all of a document's blobs; having none is fine.
+    fn delete_blobs(&self, id: &str) -> Result<(), String>;
+    // Deletes the blobs from before they were kept by document.
+    fn delete_old_blobs(&self) -> Result<(), String>;
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -86,6 +92,12 @@ impl Http {
             let body = response.bytes().await.map_err(|_| OFFLINE)?;
             Ok((status, version, body.to_vec()))
         })
+    }
+
+    // A request about blobs, which a service from before they were kept by document refuses with a 400.
+    fn send_blobs(&self, method: Method, path: &str, expected: &[u16]) -> Result<(StatusCode, Vec<u8>), String> {
+        let (status, _, body) = self.send(self.request(method, &format!("/v1/books/blobs{path}")), &[expected, &[400]].concat())?;
+        if status == StatusCode::BAD_REQUEST { Err(OUTDATED.into()) } else { Ok((status, body)) }
     }
 
     pub fn name_device(&self, name: &str) -> Result<(), String> {
@@ -152,19 +164,31 @@ impl Remote for Http {
         }
     }
 
-    fn has_blob(&self, hash: &str) -> Result<bool, String> {
-        Ok(self.send(self.request(Method::HEAD, &format!("/v1/books/blobs/{hash}")), &[200, 404])?.0 == StatusCode::OK)
+    fn blobs(&self, id: &str) -> Result<BTreeSet<String>, String> {
+        #[derive(Deserialize)]
+        struct Answer {
+            blobs: BTreeSet<String>,
+        }
+        Ok(parse::<Answer>(&self.send_blobs(Method::GET, &format!("/{id}"), &[200])?.1)?.blobs)
     }
 
-    fn put_blob(&self, hash: &str, data: Vec<u8>) -> Result<(), String> {
-        self.send(self.request(Method::PUT, &format!("/v1/books/blobs/{hash}")).body(data), &[204]).map(|_| ())
+    fn put_blob(&self, id: &str, hash: &str, data: Vec<u8>) -> Result<(), String> {
+        self.send(self.request(Method::PUT, &format!("/v1/books/blobs/{id}/{hash}")).body(data), &[204]).map(|_| ())
     }
 
-    fn get_blob(&self, hash: &str) -> Result<Vec<u8>, String> {
-        match self.send(self.request(Method::GET, &format!("/v1/books/blobs/{hash}")), &[200, 404])? {
-            (StatusCode::OK, _, body) => Ok(body),
+    fn get_blob(&self, id: &str, hash: &str) -> Result<Vec<u8>, String> {
+        match self.send_blobs(Method::GET, &format!("/{id}/{hash}"), &[200, 404])? {
+            (StatusCode::OK, body) => Ok(body),
             _ => Err("One of its images is missing from the sync service.".into()),
         }
+    }
+
+    fn delete_blobs(&self, id: &str) -> Result<(), String> {
+        self.send_blobs(Method::DELETE, &format!("/{id}"), &[204]).map(|_| ())
+    }
+
+    fn delete_old_blobs(&self) -> Result<(), String> {
+        self.send_blobs(Method::DELETE, "", &[204]).map(|_| ())
     }
 }
 
@@ -229,12 +253,25 @@ mod tests {
     fn missing_is_not_an_error_only_for_404() {
         let (http, _server) = serve("404 Not Found", "", "{}");
         assert_eq!(http.get_doc("one").unwrap(), None);
-        let (http, _server) = serve("404 Not Found", "", "{}");
-        assert!(!http.has_blob("abc").unwrap());
         let (http, _server) = serve("500 Internal Server Error", "", "");
         assert!(http.get_doc("one").is_err());
         let (http, _server) = serve("500 Internal Server Error", "", "");
-        assert!(http.has_blob("abc").is_err());
+        assert!(http.blobs("one").is_err());
+    }
+
+    #[test]
+    fn blobs_are_asked_for_by_book() {
+        let (http, server) = serve("200 OK", "", r#"{"blobs":["abc"]}"#);
+        assert_eq!(http.blobs("one").unwrap(), BTreeSet::from(["abc".to_string()]));
+        assert!(server.join().unwrap().starts_with("GET /v1/books/blobs/one HTTP"));
+        let (http, server) = serve("204 No Content", "", "");
+        http.delete_blobs("one").unwrap();
+        assert!(server.join().unwrap().starts_with("DELETE /v1/books/blobs/one HTTP"));
+        let (http, server) = serve("204 No Content", "", "");
+        http.delete_old_blobs().unwrap();
+        assert!(server.join().unwrap().starts_with("DELETE /v1/books/blobs HTTP"));
+        let (http, _server) = serve("400 Bad Request", "", "{}");
+        assert_eq!(http.blobs("one").unwrap_err(), OUTDATED);
     }
 
     #[test]

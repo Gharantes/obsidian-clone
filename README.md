@@ -37,7 +37,7 @@ The books you choose can stay the same on all your computers, through a small se
 [sync-server/README.md](sync-server/README.md) to set it up, then connect each computer in **Settings → Sync**.
 
 - Books stay on this computer until you right-click one and choose *Sync this book*; ⟳ marks it. *Stop syncing* leaves
-  every computer with its own copy. Its images stay in your Cloudflare storage.
+  every computer with its own copy and deletes the book, images included, from your Cloudflare storage.
 - Snippets always sync. When two computers changed them, the changes are merged; a snippet changed on both is kept twice,
   one as "Name (from Laptop)". Update the app on every computer first: older versions show the snippets as a book.
 - Chats started in the library, which have no book, don't sync. Section names do, for every section.
@@ -46,7 +46,7 @@ The books you choose can stay the same on all your computers, through a small se
   running unseen for up to two minutes to finish sending.
 - An open book isn't changed under you: it offers an **Update** button when another computer has a newer version.
 - When a book was changed on two computers, both versions are kept, one as "Title (from Laptop)".
-- Deleting a book deletes it on the other computers too, unless it was changed there.
+- Deleting a book deletes it on the other computers and your Cloudflare storage too, unless it was changed there.
 - Books copied to another computer as a .zip count as different books, so they'll appear twice.
 
 ## Develop

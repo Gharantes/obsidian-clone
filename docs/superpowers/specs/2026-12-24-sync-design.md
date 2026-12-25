@@ -28,7 +28,7 @@ Points marked **(call)** are the author's decisions, not the owner's; change any
 - Merging two edits of the same book, or live co-editing.
 - More than one person per service.
 - Encryption against Cloudflare itself. Traffic is encrypted in transit and storage is private to the account.
-- Reclaiming space from images no book uses any more. Usage only grows; revisit when it nears the free 10 GB.
+- Reclaiming space from images removed from a book that's still synced.
 
 ## Anti-goals: failure even if sync "works"
 
@@ -84,7 +84,7 @@ replaces.
 - Books are local-only until marked: right-click → **Sync this book**. ⟳ on the card shows it. Books received from
   another device are marked.
 - **Stop syncing** applies everywhere: the document is replaced by one that says so, and each device keeps its copy as a
-  local-only book. If the service has a newer version, this device receives it first, so the newest one isn't lost.
+  local-only book. Its images are deleted from the service, as they are when it's deleted. If the service has a newer version, this device receives it first, so the newest one isn't lost.
 - Syncing a stopped book again: a device with the same content just marks it. One with other content keeps its own as a
   local-only copy and receives the synced one.
 - Deleting a synced book deletes it everywhere; deleting a local-only one affects nothing else, even when it was only
@@ -124,13 +124,17 @@ thing, separately for each app:
 
 - **Documents:** small JSON with a version. A write names the version it replaces and is refused if that is no longer
   current. This is what prevents one device from overwriting another; R2 does the check atomically.
-- **Blobs:** immutable bytes named by their SHA-256, which the service verifies on upload.
+- **Blobs:** immutable bytes named by their SHA-256, which the service verifies on upload. Each belongs to one document,
+  so they can be deleted with it; the same image in two books is stored twice. They were first shared by all documents:
+  each app moves those once, then deletes them.
 
 | Request | Does |
 |---|---|
 | `GET /v1/{app}/docs` | lists every document's id and version, across all pages |
 | `GET`, `PUT /v1/{app}/docs/{id}` | reads or conditionally writes one |
-| `HEAD`, `GET`, `PUT /v1/{app}/blobs/{sha256}` | checks for, reads or writes bytes |
+| `GET`, `DELETE /v1/{app}/blobs/{id}` | lists or deletes a document's blobs |
+| `GET`, `PUT /v1/{app}/blobs/{id}/{sha256}` | reads or writes bytes |
+| `DELETE /v1/{app}/blobs` | deletes the blobs from when documents shared them |
 | `GET`, `POST /v1/devices`, `DELETE /v1/devices/{id}` | lists, adds or revokes devices |
 | `PUT /v1/devices/me` | names the calling device **(planning)** |
 

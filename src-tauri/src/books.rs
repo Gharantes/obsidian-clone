@@ -220,10 +220,12 @@ pub fn open_db(file: &Path) -> rusqlite::Result<Connection> {
         CREATE TABLE IF NOT EXISTS sync_books (book TEXT PRIMARY KEY, version TEXT NOT NULL, hash TEXT NOT NULL);
         -- What was last sent of a book when no answer has come yet, as in sync_books. It may have arrived.
         CREATE TABLE IF NOT EXISTS sync_sending (book TEXT PRIMARY KEY, hash TEXT NOT NULL);
-        -- Image parts known to be on the sync service.
-        CREATE TABLE IF NOT EXISTS sync_parts (hash TEXT PRIMARY KEY);
+        -- Books that may have images on the sync service without being synced; see Pass::clean.
+        CREATE TABLE IF NOT EXISTS sync_cleanup (book TEXT PRIMARY KEY);
+        -- Remembered what was uploaded; the service is asked instead.
+        DROP TABLE IF EXISTS sync_parts;
         -- 'address' of the service the above is about, 'library' (the arrangement as last synced),
-        -- 'library_version' and 'last_synced'.
+        -- 'library_version', 'last_synced' and 'images_by_book' (see Pass::move_images).
         CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     )?;
     Ok(db)

@@ -78,17 +78,45 @@ test('two simultaneous writes', async () => {
 
 test('blobs are checked', async () => {
   const data = Buffer.from([0, 1, 2, 255])
-  const right = `/v1/books/blobs/${sha(data)}`
+  const right = `/v1/books/blobs/one/${sha(data)}`
   assert.equal(await status('PUT', right, { body: data }), 204)
-  assert.equal(await status('HEAD', right), 200)
   assert.deepEqual(Buffer.from(await (await call('GET', right)).arrayBuffer()), data)
-  const wrong = `/v1/books/blobs/${sha('other')}`
+  const wrong = `/v1/books/blobs/one/${sha('other')}`
   assert.equal(await status('PUT', wrong, { body: data }), 400)
-  assert.equal(await status('HEAD', wrong), 404)
+  assert.equal(await status('GET', wrong), 404)
+})
+
+const names = async (id) => (await (await call('GET', `/v1/books/blobs/${id}`)).json()).blobs
+
+test('each document has its own blobs', async () => {
+  for (const id of ['one', 'one1']) await status('PUT', `/v1/books/blobs/${id}/${sha('a')}`, { body: 'a' })
+  await status('PUT', '/v1/books/docs/one', { body: 'x', headers: create })
+  assert.deepEqual(await names('one'), [sha('a')])
+  assert.equal(await status('DELETE', '/v1/books/blobs/one'), 204)
+  assert.deepEqual([await names('one'), await names('one1')], [[], [sha('a')]])
+  assert.equal(await status('GET', '/v1/books/docs/one'), 200)
+  assert.equal(await status('DELETE', '/v1/books/blobs/one'), 204, 'none left is fine')
+})
+
+test('deletes more blobs than fit a page', async () => {
+  for (let i = 0; i < 1001; i += 50) await Promise.all(Array.from({ length: 50 }, (_, j) => bucket.put(`apps/books/blobs/one/${sha(String(i + j))}`, 'x')))
+  assert.equal(await status('DELETE', '/v1/books/blobs/one'), 204)
+  assert.deepEqual(await names('one'), [])
+})
+
+test('blobs from before they were kept by document', async () => {
+  await bucket.put(`apps/books/blobs/${sha('old')}`, 'old')
+  await bucket.put(`apps/habits/blobs/${sha('old')}`, 'old')
+  await status('PUT', `/v1/books/blobs/one/${sha('new')}`, { body: 'new' })
+  assert.equal(await (await call('GET', `/v1/books/blobs/one/${sha('old')}`)).text(), 'old')
+  assert.equal(await status('DELETE', '/v1/books/blobs'), 204)
+  assert.equal(await status('GET', `/v1/books/blobs/one/${sha('old')}`), 404)
+  assert.deepEqual(await names('one'), [sha('new')])
+  assert.ok(await bucket.head(`apps/habits/blobs/${sha('old')}`))
 })
 
 test('names are checked', async () => {
-  for (const path of ['/v1/A!/docs/x', '/v1/books/docs/a%2Fb', '/v1/books/docs/a.b', '/v1/books/blobs/xyz'])
+  for (const path of ['/v1/A!/docs/x', '/v1/books/docs/a%2Fb', '/v1/books/docs/a.b', '/v1/books/blobs/a.b', '/v1/books/blobs/one/xyz', '/v1/books/docs/one/two'])
     assert.equal(await status('GET', path), 400, path)
   assert.equal(await status('GET', '/elsewhere'), 404)
 })

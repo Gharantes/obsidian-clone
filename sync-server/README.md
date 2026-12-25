@@ -24,7 +24,8 @@ Run `npm run setup` again to update the service, or to get a new key when you've
 
 - Anyone with a key can read and change everything here. Remove a lost device in **Settings → Sync**.
 - Traffic is encrypted, but the stored books aren't encrypted against Cloudflare itself.
-- Space used by deleted images isn't freed. R2 has 10 GB free; the dashboard shows how much is used.
+- Stopping or deleting a book deletes its images here at the next sync. Images removed from a book that's still synced
+  stay until then. R2 has 10 GB free; the dashboard shows how much is used.
 
 ## Develop
 

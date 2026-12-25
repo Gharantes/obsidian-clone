@@ -3,7 +3,8 @@
 //
 // In the bucket:
 //   apps/<app>/docs/<id>        a document; its version is the object's etag
-//   apps/<app>/blobs/<sha256>   bytes, which never change
+//   apps/<app>/blobs/<id>/<sha256>   bytes belonging to that document, which never change
+//   apps/<app>/blobs/<sha256>   the same from before they were kept by document; only read and deleted
 //   devices/<sha256 of key>     { id, name } of a device allowed in; the key itself isn't kept
 
 const APP = /^[a-z0-9-]{1,32}$/
@@ -18,15 +19,21 @@ const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).pa
 const sha256 = async (text) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))
 
 // Every object under a prefix; a listing comes in pages.
-async function list(bucket, prefix) {
+async function list(bucket, prefix, options) {
   const objects = []
   let cursor
   do {
-    const page = await bucket.list({ prefix, cursor })
+    const page = await bucket.list({ ...options, prefix, cursor })
     objects.push(...page.objects)
     cursor = page.truncated ? page.cursor : undefined
   } while (cursor)
   return objects
+}
+
+async function remove(bucket, objects) {
+  // R2 deletes at most 1000 at a time.
+  for (let i = 0; i < objects.length; i += 1000) await bucket.delete(objects.slice(i, i + 1000).map((o) => o.key))
+  return done()
 }
 
 // The bucket path of the device making the request, or null when its key isn't known.
@@ -93,11 +100,17 @@ async function docs(request, bucket, prefix, id) {
   return fail(405, 'Not allowed')
 }
 
-async function blobs(request, bucket, prefix, hash) {
+async function blobs(request, bucket, root, id, hash) {
   const { method } = request
-  if (method === 'HEAD') return new Response(null, { status: (await bucket.head(prefix + hash)) ? 200 : 404 })
+  // The ones from before they were kept by document: those directly under the root.
+  if (id === undefined) return method === 'DELETE' ? remove(bucket, await list(bucket, root, { delimiter: '/' })) : fail(405, 'Not allowed')
+  const prefix = `${root}${id}/`
+  if (hash === undefined) {
+    if (method === 'GET') return json({ blobs: (await list(bucket, prefix)).map((o) => o.key.slice(prefix.length)) })
+    return method === 'DELETE' ? remove(bucket, await list(bucket, prefix)) : fail(405, 'Not allowed')
+  }
   if (method === 'GET') {
-    const blob = await bucket.get(prefix + hash)
+    const blob = (await bucket.get(prefix + hash)) ?? (await bucket.get(root + hash))
     return blob ? new Response(blob.body, { headers: { 'content-type': 'application/octet-stream' } }) : fail(404, 'No such blob')
   }
   if (method === 'PUT') {
@@ -119,9 +132,13 @@ export default {
     const me = await deviceOf(request, BUCKET)
     if (!me) return fail(401, 'Unknown access key')
     if (app === 'devices') return name === undefined ? devices(request, BUCKET, me, kind) : fail(404, 'Not found')
-    if (!APP.test(app) || rest.length) return fail(400, 'Invalid name')
+    if (!APP.test(app) || rest.length > (kind === 'blobs' ? 1 : 0)) return fail(400, 'Invalid name')
     if (kind === 'docs') return name === undefined || ID.test(name) ? docs(request, BUCKET, `apps/${app}/docs/`, name) : fail(400, 'Invalid name')
-    if (kind === 'blobs') return SHA256.test(name) ? blobs(request, BUCKET, `apps/${app}/blobs/`, name) : fail(400, 'Invalid name')
+    if (kind === 'blobs') {
+      const [hash] = rest
+      const valid = (name === undefined || ID.test(name)) && (hash === undefined || SHA256.test(hash))
+      return valid ? blobs(request, BUCKET, `apps/${app}/blobs/`, name, hash) : fail(400, 'Invalid name')
+    }
     return fail(404, 'Not found')
   }
 }

@@ -3,6 +3,7 @@ use crate::settings::Image;
 use base64::Engine;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use tokio_util::sync::CancellationToken;
 
@@ -137,6 +138,63 @@ pub fn make_thumb(data: &[u8]) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+// WebP quality of saved pictures, out of 100.
+const WEBP_QUALITY: f32 = 90.0;
+
+// A PNG or JPEG as WebP; None when it can't be read or WebP would lose more than a little detail.
+fn encode_webp(data: &[u8]) -> Option<Vec<u8>> {
+    use image::ImageDecoder;
+    let input = std::io::Cursor::new(data);
+    let mut decoder: Box<dyn ImageDecoder> = match kind(data)?.0 {
+        "png" => {
+            let png = image::codecs::png::PngDecoder::new(input).ok()?;
+            // Only its first frame would be kept.
+            if png.is_apng().ok()? {
+                return None;
+            }
+            Box::new(png)
+        }
+        "jpg" => Box::new(image::codecs::jpeg::JpegDecoder::new(input).ok()?),
+        _ => return None,
+    };
+    // The WebP has no color profile, so colors would shift unless it's sRGB, the default. Profiles
+    // name themselves in ASCII or UTF-16.
+    if let Some(profile) = decoder.icc_profile().ok()? {
+        if ![&b"sRGB"[..], b"s\0R\0G\0B"].iter().any(|name| profile.windows(name.len()).any(|w| w == *name)) {
+            return None;
+        }
+    }
+    // Photos can be stored sideways with a note to turn them, which the WebP doesn't have either.
+    let orientation = decoder.orientation().ok()?;
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
+    let (w, h) = (img.width(), img.height());
+    // Fails when a side is over WebP's limit of 16383 pixels.
+    let webp = if img.color().has_alpha() {
+        webp::Encoder::from_rgba(&img.into_rgba8(), w, h).encode_simple(false, WEBP_QUALITY)
+    } else {
+        webp::Encoder::from_rgb(&img.into_rgb8(), w, h).encode_simple(false, WEBP_QUALITY)
+    };
+    Some(webp.ok()?.to_vec())
+}
+
+// The name and bytes to save a new file under: a PNG or JPEG becomes a WebP, unless that would be
+// no smaller. Anything else stays as it is. Slow for big pictures, so call it without the app locked.
+pub fn to_webp<'a>(name: &str, data: &'a [u8]) -> (String, Cow<'a, [u8]>) {
+    match encode_webp(data).filter(|webp| webp.len() < data.len()) {
+        Some(webp) => {
+            let stem = if is_image_name(name) { name.rsplit_once('.').map_or(name, |(stem, _)| stem) } else { name };
+            (format!("{stem}.webp"), webp.into())
+        }
+        None => (name.to_string(), data.into()),
+    }
+}
+
+// to_webp for downloaded images.
+pub fn all_to_webp(files: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+    files.iter().map(|(name, data)| to_webp(name, data)).map(|(name, data)| (name, data.into_owned())).collect()
+}
+
 // The bytes to show for an image in a small tile (library covers, the Assets page): a scaled-down
 // copy, made and saved in `thumbs` the first time it's asked for. The row follows the image when
 // it's moved or renamed and goes when it's deleted (see open_db).
@@ -202,8 +260,8 @@ pub fn import(db: &Connection, book: &str, folder: &str, file_name: &str, data: 
 }
 
 // Adds downloaded images to `folder`/`sub` (made if missing) under their own names, skipping ones
-// already there, so importing the same pixiv artwork again doesn't duplicate it; returns the
-// images' paths, both new and already present.
+// already there, so importing the same pixiv artwork again doesn't duplicate it, even if it was saved
+// before pictures became WebP; returns the images' paths, both new and already present.
 pub fn import_into(db: &Connection, book: &str, folder: &str, sub: &str, files: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
     if !folder_exists(db, book, folder)? {
         return Err(format!("\"{folder}\" no longer exists"));
@@ -212,11 +270,18 @@ pub fn import_into(db: &Connection, book: &str, folder: &str, sub: &str, files: 
     add_folder(db, book, &dest)?;
     let mut paths = Vec::new();
     for (name, data) in files {
-        let path = join_rel(&dest, name);
-        if !exists(db, book, &path)? {
-            import(db, book, &dest, name, data)?;
+        let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+        let mut here = None;
+        for path in std::iter::once(join_rel(&dest, name)).chain(IMAGE_EXTS.iter().map(|ext| join_rel(&dest, &format!("{stem}.{ext}")))) {
+            if exists(db, book, &path)? {
+                here = Some(path);
+                break;
+            }
         }
-        paths.push(path);
+        paths.push(match here {
+            Some(path) => path,
+            None => import(db, book, &dest, name, data)?,
+        });
     }
     Ok(paths)
 }
@@ -640,6 +705,76 @@ mod tests {
         create_folder(db, "b", "", "Art").unwrap();
         assert_eq!(import_into(db, "b", "Art", "1", &files[..1]).unwrap(), ["Art/1/1_p0.png"]);
         assert!(import_into(db, "b", "Nope", "1", &files).is_err());
+        let webp = [("1_p0.webp".to_string(), b"RIFF1234WEBP".to_vec())];
+        assert_eq!(import_into(db, "b", "", "1", &webp).unwrap(), ["1/1_p0.png"], "saved before as a PNG");
+    }
+
+    fn encoded(img: impl Into<image::DynamicImage>, format: image::ImageFormat) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.into().write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn saves_pictures_as_webp_when_smaller() {
+        let soft = image::RgbImage::from_fn(200, 100, |x, y| image::Rgb([x as u8, (y * 2) as u8, (x * y / 100) as u8]));
+        for (name, format) in [("a.b.png", image::ImageFormat::Png), ("a.b.JPG", image::ImageFormat::Jpeg)] {
+            let data = encoded(soft.clone(), format);
+            let (saved, webp) = to_webp(name, &data);
+            assert_eq!(saved, "a.b.webp");
+            assert_eq!(kind(&webp).unwrap().0, "webp");
+            assert!(webp.len() < data.len());
+            let img = image::load_from_memory(&webp).unwrap();
+            assert_eq!((img.width(), img.height()), (200, 100));
+        }
+        let png = encoded(soft.clone(), image::ImageFormat::Png);
+        assert_eq!(to_webp("photo", &png).0, "photo.webp", "a name without an extension");
+
+        let clear = image::RgbaImage::from_fn(200, 100, |x, y| image::Rgba([x as u8, y as u8, 90, if x < 100 { 0 } else { 255 }]));
+        let png = encoded(clear, image::ImageFormat::Png);
+        let img = image::load_from_memory(&to_webp("a.png", &png).1).unwrap().to_rgba8();
+        assert_eq!((img.get_pixel(10, 50)[3], img.get_pixel(190, 50)[3]), (0, 255), "stays see-through");
+    }
+
+    #[test]
+    fn keeps_originals_webp_would_not_improve() {
+        let same = |name: &str, data: &[u8], why: &str| {
+            let (saved, bytes) = to_webp(name, data);
+            assert_eq!((saved.as_str(), &*bytes), (name, data), "{why}");
+        };
+        // Noise at a low JPEG quality: at 90, the WebP keeps far more of it.
+        let mut seed = 1u32;
+        let noise = image::RgbImage::from_fn(100, 100, |_, _| {
+            image::Rgb([0; 3].map(|_: u8| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            }))
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 10).encode_image(&noise).unwrap();
+        assert!(encode_webp(&jpeg).unwrap().len() > jpeg.len());
+        same("a.jpg", &jpeg, "WebP is bigger");
+
+        let soft = image::RgbImage::from_fn(200, 100, |x, y| image::Rgb([x as u8, y as u8, 90]));
+        // An animated PNG's frame count comes right after the 33 bytes of signature and header.
+        let mut animated = encoded(soft.clone(), image::ImageFormat::Png);
+        animated.splice(33..33, *b"\x00\x00\x00\x08\x61\x63\x54\x4c\x00\x00\x00\x01\x00\x00\x00\x00\xb4\x2d\xe9\xa0");
+        same("a.png", &animated, "animated");
+
+        let with_profile = |profile: &[u8]| {
+            use image::ImageEncoder;
+            let mut out = Vec::new();
+            let mut encoder = image::codecs::png::PngEncoder::new(&mut out);
+            encoder.set_icc_profile(profile.to_vec()).unwrap();
+            encoder.write_image(&soft, 200, 100, image::ExtendedColorType::Rgb8).unwrap();
+            out
+        };
+        same("a.png", &with_profile(b"Display P3"), "its colors would shift");
+        assert_eq!(to_webp("a.png", &with_profile(b"s\0R\0G\0B\0")).0, "a.webp");
+
+        same("a.gif", b"GIF89a", "a GIF");
+        same("a.mp4", b"\0\0\0\x18ftypisom", "a video");
+        same("a.png", b"\x89PNG", "unreadable");
     }
 
     #[test]

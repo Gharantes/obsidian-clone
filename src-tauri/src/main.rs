@@ -477,7 +477,10 @@ async fn image_import(app: AppHandle, window: WebviewWindow, folder: String, vid
         let file_name = file.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         let added = std::fs::read(&file)
             .map_err(|e| format!("\"{file_name}\": {e}"))
-            .and_then(|data| in_book(&app.state::<Mutex<App>>(), &window, |db, b| images::import(db, b, &folder, &file_name, &data))?);
+            .and_then(|data| {
+                let (name, data) = images::to_webp(&file_name, &data);
+                in_book(&app.state::<Mutex<App>>(), &window, |db, b| images::import(db, b, &folder, &name, &data))?
+            });
         match added {
             Ok(path) => paths.push(path),
             Err(e) => errors.push(e),
@@ -488,7 +491,8 @@ async fn image_import(app: AppHandle, window: WebviewWindow, folder: String, vid
 
 // Adds one file dropped from the system (Explorer, the desktop) into a folder: the body is its raw
 // bytes, and the `folder` and `name` headers are percent-encoded. Resolves to its path.
-#[tauri::command]
+// Off the main thread, which making a WebP would freeze.
+#[tauri::command(async)]
 fn image_drop(state: AppState, window: WebviewWindow, request: tauri::ipc::Request<'_>) -> Result<String, String> {
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
         return Err("Expected the file's bytes".into());
@@ -498,7 +502,8 @@ fn image_drop(state: AppState, window: WebviewWindow, request: tauri::ipc::Reque
         percent_encoding::percent_decode_str(v).decode_utf8_lossy().into_owned()
     };
     let (folder, name) = (header("folder"), header("name"));
-    in_book(&state, &window, |db, b| images::import(db, b, &folder, &name, data))?
+    let (name, data) = images::to_webp(&name, data);
+    in_book(&state, &window, |db, b| images::import(db, b, &folder, &name, &data))?
 }
 
 // Downloads a pixiv artwork's images into `folder`/<artwork id>; resolves to { paths, error } like
@@ -511,7 +516,8 @@ async fn image_import_pixiv(app: AppHandle, window: WebviewWindow, folder: Strin
     if art.images.is_empty() {
         return Err(art.failed.join("\n"));
     }
-    let paths = in_book(&app.state::<Mutex<App>>(), &window, |db, b| images::import_into(db, b, &folder, &id, &art.images))??;
+    let files = images::all_to_webp(&art.images);
+    let paths = in_book(&app.state::<Mutex<App>>(), &window, |db, b| images::import_into(db, b, &folder, &id, &files))??;
     Ok(json!({ "paths": paths, "error": (!art.failed.is_empty()).then(|| art.failed.join("\n")) }))
 }
 
@@ -523,7 +529,8 @@ async fn image_import_reddit(app: AppHandle, window: WebviewWindow, folder: Stri
     if post.images.is_empty() {
         return Err(post.failed.join("\n"));
     }
-    let paths = in_book(&app.state::<Mutex<App>>(), &window, |db, b| images::import_into(db, b, &folder, &post.id, &post.images))??;
+    let files = images::all_to_webp(&post.images);
+    let paths = in_book(&app.state::<Mutex<App>>(), &window, |db, b| images::import_into(db, b, &folder, &post.id, &files))??;
     Ok(json!({ "paths": paths, "error": (!post.failed.is_empty()).then(|| post.failed.join("\n")) }))
 }
 
@@ -591,6 +598,7 @@ async fn image_generate(app: AppHandle, window: WebviewWindow, id: String, promp
     let r = match found {
         Ok((book, cfg)) => images::generate(&cfg, &prompt, width, height, &cancel).await.and_then(|data| {
             let name = format!("AI image {}.{}", books::now_ms(), images::kind(&data).unwrap().0);
+            let (name, data) = images::to_webp(&name, &data);
             images::add(&app.state::<Mutex<App>>().lock().unwrap().db, &book, "", &name, &data).map(|_| name)
         }),
         Err(e) => Err(e),

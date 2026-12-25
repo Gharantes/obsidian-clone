@@ -20,6 +20,7 @@ A clone of [Obsidian](https://obsidian.md), the Markdown knowledge base app, sha
   In a book's **Assets** panel, right-click → *Generate image…* to add one there; a book's cover is set on its **Details** page. Free by default (Pollinations, no key); see
   [FREE_AI_OPTIONS.md](FREE_AI_OPTIONS.md#images-covers-and-pictures-in-notes). Exported zips keep images in `attachments/` and the book's AI chats
   in a hidden `.chats.json`, and importing one brings both back.
+- **Smaller pictures**: PNGs and JPEGs you add are saved as WebP at quality 90, or as they were when that isn't smaller.
 
 ## AI providers
 

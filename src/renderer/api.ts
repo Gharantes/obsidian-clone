@@ -104,16 +104,23 @@ const sections = {
   remove: (id: string): Promise<void> => invoke('section_remove', { id })
 }
 
-const files = {
-  list: (): Promise<Entry[]> => invoke('fs_list'),
-  read: (path: string): Promise<string> => invoke('fs_read', { path }),
-  write: (path: string, text: string): Promise<void> => invoke('fs_write', { path, text }),
-  create: (folder: boolean, parent = ''): Promise<string> => invoke('fs_create', { folder, parent }),
+// The notes of the window's book, or the snippets, which every book shares.
+const notes = (snippets: boolean) => ({
+  list: (): Promise<Entry[]> => invoke('fs_list', { snippets }),
+  read: (path: string): Promise<string> => invoke('fs_read', { snippets, path }),
+  write: (path: string, text: string): Promise<void> => invoke('fs_write', { snippets, path, text }),
+  create: (folder: boolean, parent = ''): Promise<string> => invoke('fs_create', { snippets, folder, parent }),
   // Creates a note with its text and any missing folders; `path` is the topmost entry made.
-  createNote: (path: string, text: string): Moved => invoke('fs_create_note', { path, text }),
-  rename: (path: string, name: string): Moved => invoke('fs_rename', { path, name }),
-  move: (path: string, dest: string): Moved => invoke('fs_move', { path, dest }),
-  remove: (path: string): Promise<void> => invoke('fs_remove', { path })
+  createNote: (path: string, text: string): Moved => invoke('fs_create_note', { snippets, path, text }),
+  rename: (path: string, name: string): Moved => invoke('fs_rename', { snippets, path, name }),
+  move: (path: string, dest: string): Moved => invoke('fs_move', { snippets, path, dest }),
+  remove: (path: string): Promise<void> => invoke('fs_remove', { snippets, path })
+})
+const files = notes(false)
+const snippets = {
+  ...notes(true),
+  // Called when another window or a sync changed them.
+  onChanged: (cb: () => void) => on('snippets-changed', (window: string) => window !== getCurrentWebviewWindow().label && cb())
 }
 
 // An AI chat. `note`: the one open when it started. `book`: null when it started in the library.
@@ -223,6 +230,7 @@ export const api = {
   books,
   sections,
   files,
+  snippets,
   images,
   sync,
   settings: {

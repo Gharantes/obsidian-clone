@@ -77,6 +77,10 @@ struct Claim(AppHandle, String);
 impl Drop for Claim {
     fn drop(&mut self) {
         self.0.state::<Mutex<App>>().lock().unwrap().claimed.remove(&self.1);
+        // Snippets are replaced even while windows show them, so those read them again.
+        if self.1 == books::SNIPPETS {
+            let _ = self.0.emit(crate::SNIPPETS_CHANGED, "");
+        }
     }
 }
 

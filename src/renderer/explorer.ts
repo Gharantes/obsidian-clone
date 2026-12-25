@@ -9,7 +9,15 @@ type Handlers = {
   listed(tree: Entry[]): void
 }
 
-const files = () => window.api.files
+type Opts = {
+  // What the tree shows: the book's notes, unless given.
+  files?: typeof window.api.files
+  // What a note is called in the menus.
+  noun?: string
+  // More items for an entry's menu.
+  menu?(e: Entry): MenuItem[]
+}
+
 export const isNote = (e: Entry) => !e.folder && e.name.endsWith('.md')
 export const label = (e: Entry) => (isNote(e) ? e.name.slice(0, -3) : e.name)
 export const parentOf = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf('/')))
@@ -30,7 +38,7 @@ export function find(entries: Entry[], path: string): Entry | undefined {
 
 // File tree: folders organize notes, and clicking one expands or collapses it. Right-click for
 // actions, drag to move.
-export function createExplorer(list: HTMLElement, h: Handlers) {
+export function createExplorer(list: HTMLElement, h: Handlers, { files = window.api.files, noun = 'note', menu }: Opts = {}) {
   let tree: Entry[] = []
   let active: string | null = null
   let renaming = false
@@ -101,7 +109,7 @@ export function createExplorer(list: HTMLElement, h: Handlers) {
   const redraw = () => list.replaceChildren(...render(tree))
 
   async function load() {
-    tree = await files().list()
+    tree = await files.list()
     h.listed(tree)
   }
 
@@ -132,7 +140,8 @@ export function createExplorer(list: HTMLElement, h: Handlers) {
   function menuFor(e: Entry, row: HTMLElement): MenuItem[] {
     const items: MenuItem[] = []
     if (isNote(e)) items.push({ label: 'Open in new tab', run: () => openNote(e.path, true) }, '-')
-    if (e.folder) items.push({ label: 'New note', run: () => create(false, e.path) }, { label: 'New folder', run: () => create(true, e.path) }, '-')
+    if (menu) items.push(...menu(e))
+    if (e.folder) items.push({ label: `New ${noun}`, run: () => create(false, e.path) }, { label: 'New folder', run: () => create(true, e.path) }, '-')
     items.push({ label: 'Rename', run: () => startRename(e, row) }, { label: 'Delete', danger: true, run: () => remove(e) })
     return items
   }
@@ -153,7 +162,7 @@ export function createExplorer(list: HTMLElement, h: Handlers) {
       done = true
       const name = input.value.trim() + ext
       if (commit && name !== e.name) {
-        const r = await files().rename(e.path, name)
+        const r = await files.rename(e.path, name)
         if ('error' in r) alert(r.error)
         else moved(e.path, r.path)
       }
@@ -171,14 +180,14 @@ export function createExplorer(list: HTMLElement, h: Handlers) {
   async function remove(e: Entry) {
     const what = e.folder ? `the folder "${label(e)}" and everything in it` : `"${label(e)}"`
     if (!confirm(`Delete ${what}? This can't be undone.`)) return
-    await files().remove(e.path)
+    await files.remove(e.path)
     if (active && movePath(active, e.path, '') !== active) active = null
     h.deleted(e.path)
     refresh()
   }
 
   async function move(path: string, dest: string) {
-    const r = await files().move(path, dest)
+    const r = await files.move(path, dest)
     if ('error' in r) return alert(r.error)
     if (dest) expanded.add(dest)
     moved(path, r.path)
@@ -187,7 +196,7 @@ export function createExplorer(list: HTMLElement, h: Handlers) {
 
   // Creates "Untitled" in `parent` ('' = root) and starts renaming it; a new note also opens.
   async function create(folder: boolean, parent = '') {
-    const path = await files().create(folder, parent)
+    const path = await files.create(folder, parent)
     for (let p = parent; p; p = parentOf(p)) expanded.add(p)
     await load()
     const entry = find(tree, path)
@@ -199,7 +208,7 @@ export function createExplorer(list: HTMLElement, h: Handlers) {
 
   list.oncontextmenu = (ev) =>
     showMenu(ev, [
-      { label: 'New note', run: () => create(false) },
+      { label: `New ${noun}`, run: () => create(false) },
       { label: 'New folder', run: () => create(true) }
     ])
   dropTarget(list, '')

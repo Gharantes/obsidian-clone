@@ -18,6 +18,10 @@ const ATTACHMENTS: &str = "attachments";
 pub const COVERS: [&str; 10] =
     ["#7c4dff", "#e5484d", "#f76b15", "#ffc53d", "#30a46c", "#12a594", "#0090ff", "#3e63dd", "#d6409f", "#6f6e77"];
 
+// The book that holds the snippets: notes shared by every book. It's a book so that notes and syncing
+// work the same for it, but it isn't listed in the library. Made with the first snippet.
+pub const SNIPPETS: &str = "snippets";
+
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Book {
     pub id: String,
@@ -246,9 +250,16 @@ fn book_row(r: &rusqlite::Row) -> rusqlite::Result<Book> {
     Ok(Book { id: r.get(0)?, title: r.get(1)?, color: r.get(2)?, ts: r.get(3)?, notes: r.get(4)?, cover: r.get(5)?, summary: r.get(6)?, tags: parse_tags(&serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default()), section: r.get(8)?, synced: r.get(9)? })
 }
 
-// In the library's order (see reorder); new books come first.
+// Makes the snippets' book if it isn't there. Its title and color are the same on every device, as
+// they're part of what syncing compares.
+pub fn ensure_snippets(db: &Connection) -> Result<(), String> {
+    db.execute("INSERT OR IGNORE INTO books (id, title, color, ts, synced) VALUES (?1, 'Snippets', ?2, ?3, 1)", params![SNIPPETS, COVERS[0], now_ms()]).map_err(err)?;
+    Ok(())
+}
+
+// In the library's order (see reorder); new books come first. Without the snippets.
 pub fn list(db: &Connection) -> Result<Vec<Book>, String> {
-    let mut stmt = db.prepare(&format!("{SELECT_BOOK} ORDER BY pos, ts DESC")).map_err(err)?;
+    let mut stmt = db.prepare(&format!("{SELECT_BOOK} WHERE id <> '{SNIPPETS}' ORDER BY pos, ts DESC")).map_err(err)?;
     let books = stmt.query_map([], book_row).map_err(err)?.collect::<Result<_, _>>().map_err(err);
     books
 }

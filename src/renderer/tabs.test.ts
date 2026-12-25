@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { DETAILS_TAB, GALLERY_TAB, imageName, imageTab, nextTab, TAGS_TAB, tabTitle } from './tabs.ts'
+import { DETAILS_TAB, GALLERY_TAB, imageName, imageTab, nextTab, snippetName, snippetTab, TAGS_TAB, tabTitle } from './tabs.ts'
 
 test('tab titles', () => {
   assert.equal(tabTitle('Chapter 1/Scene.md'), 'Scene')
@@ -13,6 +13,10 @@ test('tab titles', () => {
   assert.equal(tabTitle(TAGS_TAB), 'Tags')
   assert.equal(tabTitle(GALLERY_TAB), 'Assets')
   assert.equal(imageName(DETAILS_TAB), null)
+  assert.equal(tabTitle(snippetTab('Oath.md')), 'Oath', 'snippet')
+  assert.equal(tabTitle(snippetTab('Vows/Oath.md')), 'Oath')
+  assert.equal(snippetName(snippetTab('Vows/Oath.md')), 'Vows/Oath.md')
+  assert.equal(snippetName('Oath.md'), null)
 })
 
 test('closing tabs picks the nearest one left open', () => {

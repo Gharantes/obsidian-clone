@@ -7,6 +7,8 @@ A clone of [Obsidian](https://obsidian.md), the Markdown knowledge base app, sha
   The **Assets** button in its ribbon shows every book's images and videos on one page.
 - **Books**: notes are organized in folders, which only group notes: click one to expand or collapse it. Right-click
   a folder → *New note* / *New folder* to add inside it; drag items to move them. Right-click a book → *Export as .zip* (or use Settings → *Export*) to get it as folders of `.md` files.
+- **Snippets**: notes that belong to no book, for text you reuse. Write them from the library's **Snippets** button, or from the same
+  button in any book; there, right-click one → *Copy text*, or *Insert into note* to put it at the cursor of the note you were in.
 - **Tabs**: open as many notes as you like, or none. Ctrl+click or middle-click a note to open it in a new tab;
   **Ctrl+T** new tab, **Ctrl+W** close, **Ctrl+Tab** next. Drag tabs to reorder; they reopen with the book.
 - **AI writing**: in a note press **Ctrl+J** (or the ✨ AI button) to open the AI chat sidebar. Ask for anything —
@@ -35,6 +37,8 @@ The books you choose can stay the same on all your computers, through a small se
 
 - Books stay on this computer until you right-click one and choose *Sync this book*; ⟳ marks it. *Stop syncing* leaves
   every computer with its own copy. Its images stay in your Cloudflare storage.
+- Snippets always sync. When two computers changed them, the changes are merged; a snippet changed on both is kept twice,
+  one as "Name (from Laptop)". Update the app on every computer first: older versions show the snippets as a book.
 - Chats started in the library, which have no book, don't sync. Section names do, for every section.
 - Everything in a synced book syncs, along with the library's sections and order. Settings, API keys and logins don't.
 - It syncs when the app starts, when you close a book, when you press *Sync now*, and as you quit: the app may keep

@@ -40,6 +40,9 @@ struct App {
     quitting: bool,
 }
 
+// Sent to every window when snippets changed, with the label of the window that did it ("" for a sync).
+pub const SNIPPETS_CHANGED: &str = "snippets-changed";
+
 type AppState<'a> = State<'a, Mutex<App>>;
 
 impl App {
@@ -280,7 +283,7 @@ fn book_synced(app: AppHandle, state: AppState, id: String, on: bool) -> Option<
     None
 }
 
-// --- Notes and folders inside the window's book ---
+// --- Notes and folders inside the window's book, or the snippets ---
 
 fn moved(r: Result<String, String>) -> Value {
     match r {
@@ -295,45 +298,62 @@ fn in_book<T>(state: &AppState, window: &WebviewWindow, f: impl FnOnce(&Connecti
     Ok(f(&st.db, &st.book_of(window.label())?))
 }
 
-#[tauri::command]
-fn fs_list(state: AppState, window: WebviewWindow) -> Result<Vec<files::Entry>, String> {
-    in_book(&state, &window, files::list_tree)?
+// Like in_book, but on the snippets when `snippets`. They can be open in several windows.
+fn in_notes<T>(state: &AppState, window: &WebviewWindow, snippets: bool, f: impl FnOnce(&Connection, &str) -> T) -> Result<T, String> {
+    if snippets { Ok(f(&state.lock().unwrap().db, books::SNIPPETS)) } else { in_book(state, window, f) }
+}
+
+// in_notes for changes: the other windows are told when it's the snippets that changed.
+fn change_notes<T>(state: &AppState, window: &WebviewWindow, snippets: bool, f: impl FnOnce(&Connection, &str) -> T) -> Result<T, String> {
+    if snippets {
+        books::ensure_snippets(&state.lock().unwrap().db)?;
+    }
+    let result = in_notes(state, window, snippets, f);
+    if snippets {
+        let _ = window.emit(SNIPPETS_CHANGED, window.label());
+    }
+    result
 }
 
 #[tauri::command]
-fn fs_read(state: AppState, window: WebviewWindow, path: String) -> Result<String, String> {
-    in_book(&state, &window, |db, b| files::read(db, b, &path))?
+fn fs_list(state: AppState, window: WebviewWindow, snippets: bool) -> Result<Vec<files::Entry>, String> {
+    in_notes(&state, &window, snippets, files::list_tree)?
 }
 
 #[tauri::command]
-fn fs_write(state: AppState, window: WebviewWindow, path: String, text: String) -> Result<(), String> {
-    in_book(&state, &window, |db, b| files::write(db, b, &path, &text))?
+fn fs_read(state: AppState, window: WebviewWindow, snippets: bool, path: String) -> Result<String, String> {
+    in_notes(&state, &window, snippets, |db, b| files::read(db, b, &path))?
 }
 
 #[tauri::command]
-fn fs_rename(state: AppState, window: WebviewWindow, path: String, name: String) -> Result<Value, String> {
-    in_book(&state, &window, |db, b| moved(files::rename_entry(db, b, &path, &name)))
+fn fs_write(state: AppState, window: WebviewWindow, snippets: bool, path: String, text: String) -> Result<(), String> {
+    change_notes(&state, &window, snippets, |db, b| files::write(db, b, &path, &text))?
 }
 
 #[tauri::command]
-fn fs_move(state: AppState, window: WebviewWindow, path: String, dest: String) -> Result<Value, String> {
-    in_book(&state, &window, |db, b| moved(files::move_entry(db, b, &path, &dest)))
+fn fs_rename(state: AppState, window: WebviewWindow, snippets: bool, path: String, name: String) -> Result<Value, String> {
+    change_notes(&state, &window, snippets, |db, b| moved(files::rename_entry(db, b, &path, &name)))
 }
 
 #[tauri::command]
-fn fs_remove(state: AppState, window: WebviewWindow, path: String) -> Result<(), String> {
-    in_book(&state, &window, |db, b| files::remove(db, b, &path))?
+fn fs_move(state: AppState, window: WebviewWindow, snippets: bool, path: String, dest: String) -> Result<Value, String> {
+    change_notes(&state, &window, snippets, |db, b| moved(files::move_entry(db, b, &path, &dest)))
+}
+
+#[tauri::command]
+fn fs_remove(state: AppState, window: WebviewWindow, snippets: bool, path: String) -> Result<(), String> {
+    change_notes(&state, &window, snippets, |db, b| files::remove(db, b, &path))?
 }
 
 // Creates a note with its text and any missing folders; resolves to the topmost new path or an error.
 #[tauri::command]
-fn fs_create_note(state: AppState, window: WebviewWindow, path: String, text: String) -> Result<Value, String> {
-    in_book(&state, &window, |db, b| moved(files::create_note(db, b, &path, &text)))
+fn fs_create_note(state: AppState, window: WebviewWindow, snippets: bool, path: String, text: String) -> Result<Value, String> {
+    change_notes(&state, &window, snippets, |db, b| moved(files::create_note(db, b, &path, &text)))
 }
 
 #[tauri::command]
-fn fs_create(state: AppState, window: WebviewWindow, folder: bool, parent: Option<String>) -> Result<String, String> {
-    in_book(&state, &window, |db, b| files::create_entry(db, b, parent.as_deref().unwrap_or(""), folder))?
+fn fs_create(state: AppState, window: WebviewWindow, snippets: bool, folder: bool, parent: Option<String>) -> Result<String, String> {
+    change_notes(&state, &window, snippets, |db, b| files::create_entry(db, b, parent.as_deref().unwrap_or(""), folder))?
 }
 
 // The window's book's chats; every chat in the library.

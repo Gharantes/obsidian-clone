@@ -1,7 +1,9 @@
 import type { Book, Section } from './api.ts'
 import { aiButton, createAi, handChat, takeChat } from './ai.ts'
 import { createAllAssets, GRID, IMAGE_ICON } from './assets.ts'
+import { createSnippetsPage } from './book.ts'
 import { openSettings } from './settings.ts'
+import { SNIPPETS_ICON } from './snippets.ts'
 import { syncStatus } from './sync.ts'
 import { ago, ask, h, modal, showMenu } from './ui.ts'
 
@@ -102,8 +104,8 @@ function card(b: Book, reload: () => void, report: (e: string | null) => void, c
 // Main page: the books at the top, then each section's books, as grids of covers. Drag a book to
 // reorder it or move it into another section, and a section's header to move the section; click
 // the header to fold it. The books also show as a list, which works the same, or as a table, where
-// the section is a column that can be changed and nothing drags. Plus "New book", "New section" and "Import", and a ribbon with the Library and Assets
-// page (every book's images), the AI sidebar (every book's chats) and Settings.
+// the section is a column that can be changed and nothing drags. Plus "New book", "New section" and "Import", and a ribbon with the Library, Snippets
+// and Assets (every book's images) pages, the AI sidebar (every book's chats) and Settings.
 export async function showLibrary(app: HTMLElement): Promise<void> {
   document.title = 'Library'
   app.className = 'library-view'
@@ -413,21 +415,27 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     deleted() {}
   })
   const settings = h('button', { class: 'icon', textContent: '⚙', title: 'Settings', onclick: () => openSettings() })
-  // The ribbon's Library and Assets buttons switch between the books and the Assets page; the one showing is lit.
+  // The ribbon's Library, Snippets and Assets buttons switch between the pages; the one showing is lit.
   const assets = createAllAssets()
-  const libraryButton = h('button', { class: 'icon library-toggle', innerHTML: LIBRARY_ICON, title: 'Library', ariaLabel: 'Library', onclick: () => showAssets(false) })
-  const assetsButton = h('button', { class: 'icon assets-toggle', innerHTML: IMAGE_ICON, title: 'Assets', ariaLabel: 'Assets', onclick: () => showAssets(!root.hidden) })
-  const showAssets = (on: boolean) => {
-    assets.el.hidden = !on
-    root.hidden = on
-    for (const [b, lit] of [[libraryButton, !on], [assetsButton, on]] as const) {
-      b.classList.toggle('on', lit)
-      b.ariaPressed = String(lit)
+  const snippets = createSnippetsPage()
+  const libraryButton = h('button', { class: 'icon library-toggle', innerHTML: LIBRARY_ICON, title: 'Library', ariaLabel: 'Library', onclick: () => show(root) })
+  const snippetsButton = h('button', { class: 'icon', innerHTML: SNIPPETS_ICON, title: 'Snippets', ariaLabel: 'Snippets', onclick: () => show(snippets.el.hidden ? snippets.el : root) })
+  const assetsButton = h('button', { class: 'icon assets-toggle', innerHTML: IMAGE_ICON, title: 'Assets', ariaLabel: 'Assets', onclick: () => show(assets.el.hidden ? assets.el : root) })
+  const show = (page: HTMLElement) => {
+    // Leaving the snippets is like closing a book: they're saved and synced.
+    if (!snippets.el.hidden && page !== snippets.el) {
+      snippets.flush()
+      api.sync.now()
     }
-    if (on) assets.load()
+    for (const [b, el] of [[libraryButton, root], [snippetsButton, snippets.el], [assetsButton, assets.el]] as const) {
+      el.hidden = el !== page
+      b.classList.toggle('on', el === page)
+      b.ariaPressed = String(el === page)
+    }
+    if (page === assets.el) assets.load()
   }
-  showAssets(false)
-  app.replaceChildren(h('aside', { class: 'ribbon' }, libraryButton, assetsButton, aiButton(ai), settings), root, assets.el, ai.panel)
+  show(root)
+  app.replaceChildren(h('aside', { class: 'ribbon' }, libraryButton, snippetsButton, assetsButton, aiButton(ai), settings), root, snippets.el, assets.el, ai.panel)
   document.addEventListener('keydown', (k) => {
     if (!(k.ctrlKey || k.metaKey) || k.altKey || k.shiftKey || k.key.toLowerCase() !== 'j') return
     k.preventDefault()

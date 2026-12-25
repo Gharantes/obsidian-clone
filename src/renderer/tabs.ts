@@ -5,6 +5,10 @@ import { h, showMenu } from './ui.ts'
 const IMAGE = 'image:'
 export const imageTab = (path: string) => IMAGE + path
 export const imageName = (path: string | null) => (path?.startsWith(IMAGE) ? path.slice(IMAGE.length) : null)
+// Likewise a tab can show a snippet, by its path among the snippets.
+const SNIPPET = 'snippet:'
+export const snippetTab = (path: string) => SNIPPET + path
+export const snippetName = (path: string | null) => (path?.startsWith(SNIPPET) ? path.slice(SNIPPET.length) : null)
 // The tabs showing the book's Details page, its Tags page and its Assets page (the images in a grid).
 export const DETAILS_TAB = 'details:'
 export const TAGS_TAB = 'tags:'
@@ -17,7 +21,7 @@ export const PAGE_TABS: Record<string, string> = { [DETAILS_TAB]: 'Details', [TA
 export function tabTitle(path: string | null): string {
   if (!path) return 'New tab'
   if (PAGE_TABS[path]) return PAGE_TABS[path]
-  const p = imageName(path) ?? path
+  const p = imageName(path) ?? snippetName(path) ?? path
   return p.slice(p.lastIndexOf('/') + 1).replace(/\.md$/, '')
 }
 
@@ -64,7 +68,7 @@ export function createTabBar(o: Handlers) {
     el.replaceChildren(
       ...paths.map((p, i) => {
         const close = h('button', { textContent: '×', title: 'Close (Ctrl+W)', onclick: (ev: MouseEvent) => (ev.stopPropagation(), o.close(i)) })
-        const tab = h('div', { class: `tab${i === active ? ' active' : ''}`, title: p ?? '', draggable: true }, h('span', { textContent: tabTitle(p) }), close)
+        const tab = h('div', { class: `tab${i === active ? ' active' : ''}${snippetName(p) ? ' snippet' : ''}`, title: p ?? '', draggable: true }, h('span', { textContent: tabTitle(p) }), close)
         tab.onclick = (ev) => o.select(i, ev.ctrlKey || ev.metaKey)
         tab.onmousedown = (ev) => {
           // Blocks middle-click autoscroll. A block body, since returning false would cancel left

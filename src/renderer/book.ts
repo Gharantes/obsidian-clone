@@ -9,14 +9,23 @@ import { createExplorer, find, movePath } from './explorer.ts'
 import { livePreview } from './livePreview.ts'
 import { isVideo } from './media.ts'
 import { openSettings } from './settings.ts'
+import { createSnippets, SNIPPETS_ICON } from './snippets.ts'
 import { saveEdits, updateBar } from './sync.ts'
-import { createTabBar, DETAILS_TAB, GALLERY_TAB, imageName, imageTab, loadTabs, nextTab, PAGE_TABS, saveTabs, TAGS_TAB } from './tabs.ts'
+import { createTabBar, DETAILS_TAB, GALLERY_TAB, imageName, imageTab, loadTabs, nextTab, PAGE_TABS, saveTabs, snippetName, TAGS_TAB } from './tabs.ts'
 import { createTags } from './tags.ts'
-import { h, showMenu } from './ui.ts'
+import { h, type MenuItem, showMenu } from './ui.ts'
 
 const { api } = window
 
-// An open tab: a note, an image (see imageTab), one of the book's pages (PAGE_TABS), or empty
+// Where a tab's note is kept, and its path there.
+const stored = (path: string) => {
+  const snippet = snippetName(path)
+  return snippet ? { files: api.snippets, path: snippet } : { files: api.files, path }
+}
+// Whether a tab shows one of the book's own notes.
+const isBookNote = (path: string | null | undefined): path is string => !!path && !PAGE_TABS[path] && !imageName(path) && !snippetName(path)
+
+// An open tab: a note, a snippet (see snippetTab), an image (see imageTab), one of the book's pages (PAGE_TABS), or empty
 // (path null). While another tab is shown
 // it keeps the note's editor state (with its undo history) and scroll position.
 type Tab = { path: string | null; state?: EditorState; scroll?: StateEffect<unknown> }
@@ -38,8 +47,8 @@ type EditorOpts = {
 
 // Right-click in a note's text: Cut, Copy and Paste (it replaces the browser's own menu), and
 // Insert image…, which embeds a picked image by its path in the Assets (![[Maps/Map.png]]) where
-// the note was clicked.
-function textMenu(book: string) {
+// the note was clicked. Not in a snippet (`images` says so), as other books don't have the image.
+function textMenu(book: string, images: () => boolean) {
   return EditorView.domEventHandlers({
     contextmenu(ev, view) {
       // Clicking outside the selection moves the cursor there, as in other editors.
@@ -60,8 +69,7 @@ function textMenu(book: string) {
             ]
           : []),
         { label: 'Paste', run: () => navigator.clipboard.readText().then(insert, () => {}) },
-        '-',
-        {
+        ...(images() ? (['-', {
           label: 'Insert image or video…',
           async run() {
             // Inserted after any selected text rather than over it.
@@ -73,7 +81,7 @@ function textMenu(book: string) {
             view.dispatch({ changes: { from: at, insert: embed }, selection: { anchor: at + embed.length } })
             view.focus()
           }
-        }
+        }] satisfies MenuItem[]) : [])
       ])
       return true
     }
@@ -86,6 +94,10 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
   let active: Tab | null = null
   // The note shown and saved; null while a tab is loading.
   let current: string | null = null
+  // The shown note's text as last read or saved.
+  let saved = ''
+  // The last tab that showed one of the book's notes, where snippets are inserted.
+  let lastNote: Tab | null = null
   let loads = 0
   let restored = false
   // What an image tab shows, in place of the editor.
@@ -101,7 +113,10 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
   const save = () => {
     clearTimeout(timer)
     timer = undefined
-    if (current) api.files.write(current, view.state.doc.toString())
+    if (!current) return
+    const at = stored(current)
+    saved = view.state.doc.toString()
+    at.files.write(at.path, saved)
   }
   const changed = () => {
     clearTimeout(timer)
@@ -109,8 +124,8 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
   }
   const view = new EditorView({ parent: pane })
   const ai = createAi({
-    view: () => (current ? view : null),
-    path: () => current,
+    view: () => (isBookNote(current) ? view : null),
+    path: () => (isBookNote(current) ? current : null),
     tree: () => tree,
     open: (path) => o.openNote(path, false),
     refresh: () => o.refresh(),
@@ -122,7 +137,7 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
     markdown({ base: markdownLanguage }),
     livePreview({ url: (path) => api.images.url(book, path), open: (path) => open(imageTab(path), true) }),
     ai.extension,
-    textMenu(book),
+    textMenu(book, () => isBookNote(current)),
     EditorView.lineWrapping,
     EditorView.updateListener.of((u) => u.docChanged && changed())
   ]
@@ -202,13 +217,16 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
       view.dom.hidden = true
       return
     }
-    const doc = path ? await api.files.read(path).catch(() => null) : ''
+    const at = path ? stored(path) : null
+    const doc = at ? await at.files.read(at.path).catch(() => null) : ''
     if (n !== loads) return
     if (doc === null) {
       tab!.path = null // the note is gone
       return load()
     }
     current = path
+    saved = doc
+    if (isBookNote(path)) lastNote = tab
     if (tab?.state && tab.state.doc.toString() === doc) {
       // Unchanged since the tab was last shown (it may have been edited in another tab).
       view.setState(tab.state)
@@ -260,17 +278,64 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
     closeWhere(gone)
   }
 
+  // Shows a page tab (see PAGE_TABS) or a snippet, opening it after the active tab if it isn't open.
+  function page(path: string) {
+    const tab = tabs.find((t) => t.path === path)
+    if (tab) activate(tab)
+    else add(path)
+  }
+
+  // The snippets were changed by another window or a sync: shows the new text, if it's the shown
+  // one's. Edits here that aren't saved yet are kept as another snippet.
+  api.snippets.onChanged(async () => {
+    const path = current
+    const snippet = snippetName(path)
+    if (!path || !snippet) return
+    const text = await api.snippets.read(snippet).catch(() => null)
+    if (current !== path || text === saved) return
+    const mine = view.state.doc.toString()
+    if (timer) {
+      if (text === null) return save() // deleted there, but still being written here
+      clearTimeout(timer)
+      timer = undefined
+      if (mine !== text) {
+        const time = new Date().toLocaleTimeString('en-GB').replaceAll(':', '.')
+        const r = await api.snippets.createNote(`${snippet.replace(/\.md$/, '')} (edited ${time}).md`, mine)
+        if ('error' in r) return alert(`This snippet was changed elsewhere, and your edits couldn't be kept as a copy: ${r.error}`)
+        o.refresh()
+      }
+    }
+    if (current !== path) return
+    leave()
+    load()
+  })
+
   return {
     open,
     ai,
+    page,
+    // A snippet takes the place of a snippet or an empty tab, but not of a note being written.
+    openSnippet(path: string, newTab: boolean) {
+      if (newTab) add(path)
+      else if (active?.path && !snippetName(active.path)) page(path)
+      else open(path)
+    },
+    // Puts text at the cursor of the shown note, or else of the last one shown; false without one.
+    async insert(text: string) {
+      if (!isBookNote(current)) {
+        if (!lastNote || !tabs.includes(lastNote) || !isBookNote(lastNote.path)) return false
+        leave()
+        active = lastNote
+        await load()
+        if (!isBookNote(current)) return false
+      }
+      const at = view.state.selection.main.to
+      view.dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + text.length }, scrollIntoView: true })
+      view.focus()
+      return true
+    },
     bar: bar.el,
     newTab: () => add(null),
-    // Shows a page tab (see PAGE_TABS), opening it after the active tab if it isn't open.
-    page(path: string) {
-      const tab = tabs.find((t) => t.path === path)
-      if (tab) activate(tab)
-      else add(path)
-    },
     // Shows a blank tab: the nearest open one to the right of the active tab, else a new one.
     blank() {
       const i = active ? tabs.indexOf(active) : -1
@@ -309,7 +374,7 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
       restored = true
       const saved = loadTabs(book)
       const all: Tab[] = saved.paths.map((path) => ({ path }))
-      const missing = (tab: Tab) => !!tab.path && !PAGE_TABS[tab.path] && !imageName(tab.path) && !find(t, tab.path)
+      const missing = (tab: Tab) => isBookNote(tab.path) && !find(t, tab.path)
       active = nextTab(all, all[saved.active] ?? null, missing)
       tabs = all.filter((tab) => !missing(tab))
       load()
@@ -451,8 +516,20 @@ export function showBook(root: HTMLElement, book: Book): void {
     gallery: () => editor.page(GALLERY_TAB),
     loaded: () => editor.imagesChanged()
   })
+  const snippets = createSnippets(
+    {
+      openSnippet: (path, newTab) => editor.openSnippet(path, newTab),
+      renamed: (from, to) => editor.renamed(from, to),
+      deleted: (path) => editor.deleted(path),
+      flush: () => editor.flush()
+    },
+    async (text) => {
+      if (!(await editor.insert(text))) alert('Open the note to insert it into first.')
+    }
+  )
   const ribbon = createRibbon(nav, book.id, [
     { id: 'files', title: 'Files', icon: icons.folder, el: h('div', { class: 'panel' }, h('div', { class: 'actions' }, newNote, newFolder), tree) },
+    { id: 'snippets', title: 'Snippets', icon: SNIPPETS_ICON, el: snippets.el },
     { id: 'assets', title: 'Assets', icon: icons.image, el: assets.el, shown: assets.load },
     placeholderPanel('characters', 'Characters', icons.characters),
     placeholderPanel('locations', 'Locations', icons.locations),
@@ -471,11 +548,16 @@ export function showBook(root: HTMLElement, book: Book): void {
     selected(path) {
       ribbon.tab(path)
       explorer.select(path)
+      snippets.select(path)
       assets.select(path)
     },
-    refresh: () => explorer.refresh(),
+    refresh() {
+      explorer.refresh()
+      snippets.refresh()
+    },
     reveal(path) {
       if (imageName(path)) ribbon.reveal('assets')
+      else if (snippetName(path)) ribbon.reveal('snippets')
       else if (path?.endsWith('.md')) ribbon.reveal('files')
     },
     imageMenu: (ev, path) => assets.menu(ev, path),
@@ -517,17 +599,55 @@ export function showBook(root: HTMLElement, book: Book): void {
   newNote.onclick = () => explorer.create(false)
   newFolder.onclick = () => explorer.create(true)
 
-  // Ctrl+J the AI sidebar, Ctrl+T new tab, Ctrl+W close it, Ctrl+Tab / Ctrl+PageDown next tab (with
-  // Shift / PageUp: previous).
+  // Ctrl+J the AI sidebar; the rest are the tabs'.
   document.addEventListener('keydown', (k) => {
-    const mod = (k.ctrlKey || k.metaKey) && !k.altKey
-    const key = k.key.toLowerCase()
-    if (mod && !k.shiftKey && key === 'j') editor.ai.toggle()
-    else if (mod && !k.shiftKey && key === 't') editor.newTab()
-    else if (mod && !k.shiftKey && key === 'w') editor.closeTab()
-    else if (k.ctrlKey && key === 'tab') editor.cycle(k.shiftKey ? -1 : 1)
-    else if (k.ctrlKey && (key === 'pagedown' || key === 'pageup')) editor.cycle(key === 'pagedown' ? 1 : -1)
-    else return
+    if (!(k.ctrlKey || k.metaKey) || k.altKey || k.shiftKey || k.key.toLowerCase() !== 'j') return tabKeys(k, editor)
+    editor.ai.toggle()
     k.preventDefault()
   })
+}
+
+// Ctrl+T new tab, Ctrl+W close it, Ctrl+Tab / Ctrl+PageDown next tab (with Shift / PageUp: previous).
+function tabKeys(k: KeyboardEvent, editor: ReturnType<typeof createEditor>): void {
+  const mod = (k.ctrlKey || k.metaKey) && !k.altKey
+  const key = k.key.toLowerCase()
+  if (mod && !k.shiftKey && key === 't') editor.newTab()
+  else if (mod && !k.shiftKey && key === 'w') editor.closeTab()
+  else if (k.ctrlKey && key === 'tab') editor.cycle(k.shiftKey ? -1 : 1)
+  else if (k.ctrlKey && (key === 'pagedown' || key === 'pageup')) editor.cycle(key === 'pagedown' ? 1 : -1)
+  else return
+  k.preventDefault()
+}
+
+// The library's Snippets page: their tree on the left, tabs of open snippets on the right.
+export function createSnippetsPage() {
+  const pane = h('div', { class: 'editor' })
+  const main = h('main', { class: 'empty no-tabs' })
+  const editor = createEditor(main, pane, 'snippets', {
+    openNote() {},
+    selected: (path) => snippets.select(path),
+    refresh: () => snippets.refresh(),
+    reveal() {},
+    imageMenu() {},
+    details: { renamed() {}, imagesChanged() {} }
+  })
+  const snippets = createSnippets(editor)
+  main.append(
+    editor.bar,
+    pane,
+    h('div', { class: 'placeholder' },
+      h('p', { textContent: 'No snippet is open' }),
+      h('p', { class: 'muted', textContent: 'Snippets are notes every book can use: open them from the ribbon of any book.' }),
+      h('div', { class: 'links' },
+        h('button', { textContent: 'Create new snippet', onclick: () => snippets.create() }),
+        h('button', { class: 'close-tab', textContent: 'Close tab', onclick: () => editor.closeTab() })
+      )
+    )
+  )
+  const el = h('div', { class: 'book-view snippets-page', hidden: true }, h('nav', {}, h('div', { class: 'book-head' }, h('b', { textContent: 'Snippets' })), snippets.el), main)
+  editor.listed([]) // reopens last time's tabs
+  document.addEventListener('keydown', (k) => {
+    if (!el.hidden) tabKeys(k, editor)
+  })
+  return { el, flush: editor.flush }
 }

@@ -5,13 +5,13 @@
 
 use crate::book_doc::{self, Content};
 use crate::books;
-use crate::files::err;
+use crate::files::{err, parent_of};
 use crate::library_doc::{self, Library};
 use crate::sync_remote::{Remote, KEY_REFUSED, OFFLINE};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -182,6 +182,55 @@ fn record(db: &Connection, book: &str, version: &str, hash: &str) -> Result<(), 
     Ok(())
 }
 
+// `record` for a book's content. The snippets' notes are kept too, for merge_snippets.
+fn record_content(db: &Connection, book: &str, version: &str, content: &Content) -> Result<(), String> {
+    if book == books::SNIPPETS {
+        set_state(db, books::SNIPPETS, &serde_json::to_string(&content.entries).map_err(err)?)?;
+    }
+    record(db, book, version, &book_doc::hash(content))
+}
+
+type Entries = Vec<(String, Option<String>)>;
+
+// The snippets once both devices changed them since `base`. Each snippet changed on one device only
+// is taken from there; one changed on both is kept twice, and a change wins over a deletion.
+fn merge_snippets(base: &Entries, mine: &Entries, theirs: &Entries, device: &str) -> Entries {
+    let map = |e: &Entries| e.iter().cloned().collect::<BTreeMap<_, _>>();
+    let (base, mine, theirs) = (map(base), map(mine), map(theirs));
+    let mut out = theirs.clone();
+    for path in base.keys().chain(mine.keys()).collect::<BTreeSet<_>>() {
+        let (was, here, there) = (base.get(path), mine.get(path), theirs.get(path));
+        if here == was || here == there {
+            continue;
+        }
+        match here {
+            None if there == was => {
+                out.remove(path);
+            }
+            None => {}
+            Some(entry) if there == was || there.is_none() => {
+                out.insert(path.clone(), entry.clone());
+            }
+            Some(None) => {}
+            Some(text) => {
+                let stem = path.strip_suffix(".md").unwrap_or(path);
+                let name = |n: u32| if n == 1 { format!("{stem} (from {device}).md") } else { format!("{stem} (from {device}) {n}.md") };
+                let free = (1..).map(name).find(|p| !out.contains_key(p) && !mine.contains_key(p)).expect("there are more numbers than snippets");
+                out.insert(free, text.clone());
+            }
+        }
+    }
+    // A folder deleted on one device stays when it still holds something.
+    for path in out.keys().cloned().collect::<Vec<_>>() {
+        let mut dir = parent_of(&path);
+        while !dir.is_empty() {
+            out.entry(dir.into()).or_insert(None);
+            dir = parent_of(dir);
+        }
+    }
+    out.into_iter().collect()
+}
+
 fn ids(db: &Connection, sql: &str) -> Result<HashSet<String>, String> {
     let mut stmt = db.prepare(sql).map_err(err)?;
     let ids = stmt.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err);
@@ -305,13 +354,20 @@ impl Pass<'_> {
         // It's what this device sent last, though the answer didn't arrive: nobody else's change.
         let sent: Option<String> = self.db.query_row("SELECT hash FROM sync_sending WHERE book = ?1", [id], |r| r.get(0)).optional().map_err(err)?;
         if sent.as_deref() == Some(&theirs) {
-            record(self.db, id, &version, &theirs)?;
+            match &told {
+                Told::Book(content) => record_content(self.db, id, &version, content)?,
+                _ => record(self.db, id, &version, &theirs)?,
+            }
             return Ok(Outcome::Again);
         }
         let known = base.as_ref().map(|(_, h)| h.as_str()).filter(|h| ![DELETED, STOPPED, books::STOPPING].contains(h));
         // It was synced until it was made local-only here, which the service hasn't been told.
         let stopping = marked == Some(false) && known.is_some();
         match &told {
+            // Snippets always sync. Only a version of the app that shows them as a book could say otherwise.
+            Told::Deleted | Told::Stopped if id == books::SNIPPETS && content.is_some() => {
+                return self.send(id, content.map_or(Told::Deleted, Told::Book), Some(&version));
+            }
             Told::Stopped if marked == Some(true) => {
                 // Marked here after it was stopped.
                 if known.is_none() {
@@ -353,7 +409,10 @@ impl Pass<'_> {
                 if marked == Some(false) {
                     books::set_synced(&tx, id, true)?;
                 }
-                record(&tx, id, &version, &theirs)?;
+                match &told {
+                    Told::Book(content) => record_content(&tx, id, &version, content)?,
+                    _ => record(&tx, id, &version, &theirs)?,
+                }
                 tx.commit().map_err(err)?;
                 Ok(Outcome::Done)
             }
@@ -408,7 +467,10 @@ impl Pass<'_> {
         self.db.execute("INSERT OR REPLACE INTO sync_sending (book, hash) VALUES (?1, ?2)", [id, &hash]).map_err(err)?;
         match self.remote.put_doc(id, &serde_json::to_vec(&doc).map_err(err)?, over)? {
             Some(version) => {
-                record(self.db, id, &version, &hash)?;
+                match &doc.book {
+                    Some(content) => record_content(self.db, id, &version, content)?,
+                    None => record(self.db, id, &version, &hash)?,
+                }
                 Ok(Outcome::Done)
             }
             None => {
@@ -425,7 +487,7 @@ impl Pass<'_> {
     }
 
     // Replaces the book here, which was `local` when that was decided, by `theirs`; with `copy`,
-    // what it was is kept as another book, synced if it was. With `mark` the book is synced from now on.
+    // what it was is kept as another book, synced if it was (snippets are merged instead). With `mark` the book is synced from now on.
     #[allow(clippy::too_many_arguments)]
     fn receive(&mut self, id: &str, theirs: &Content, version: &str, from: &str, local: Option<String>, copy: bool, mark: bool) -> Result<Outcome, String> {
         let waiting = Waiting { book: id.into(), device: from.into(), changed: copy };
@@ -448,10 +510,18 @@ impl Pass<'_> {
         if self.hash_now(&tx, id)? != local {
             return Ok(Outcome::Again);
         }
-        if copy {
+        let merged = if copy && id == books::SNIPPETS {
+            let base: Entries = state(&tx, id)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            let mine = book_doc::read(&tx, id, self.part)?.map(|c| c.entries).unwrap_or_default();
+            Some(merge_snippets(&base, &mine, &theirs.entries, self.device))
+        } else {
+            None
+        };
+        if copy && merged.is_none() {
             book_doc::copy(&tx, id, &format!("{} (from {})", books::title(&tx, id)?, self.device))?;
         }
-        book_doc::replace(&tx, id, theirs, &|part| fs::read(self.cache.join(part)).map_err(err))?;
+        let cached = |part: &str| fs::read(self.cache.join(part)).map_err(err);
+        book_doc::replace(&tx, id, theirs, &cached)?;
         if mark {
             books::set_synced(&tx, id, true)?;
         }
@@ -459,7 +529,12 @@ impl Pass<'_> {
         if self.hash_now(&tx, id)?.as_ref() != Some(&hash) {
             return Err("It didn't arrive intact, so it was left as it was.".into());
         }
-        record(&tx, id, version, &hash)?;
+        record_content(&tx, id, version, theirs)?;
+        // It differs from what was just noted, so the next try sends it.
+        let again = merged.is_some();
+        if let Some(entries) = merged {
+            book_doc::replace(&tx, id, &Content { entries, ..theirs.clone() }, &cached)?;
+        }
         for part in theirs.images.iter().flat_map(|i| &i.parts) {
             tx.execute("INSERT OR IGNORE INTO sync_parts (hash) VALUES (?1)", [part]).map_err(err)?;
         }
@@ -472,7 +547,7 @@ impl Pass<'_> {
         for part in &parts {
             let _ = fs::remove_file(self.cache.join(part));
         }
-        Ok(Outcome::Done)
+        Ok(if again { Outcome::Again } else { Outcome::Done })
     }
 
     // Puts a part in the cache, from an image here if one has it.
@@ -1356,6 +1431,94 @@ mod tests {
         assert_eq!(a.try_sync(&remote, "one", Mode::Full, None).unwrap().errors.len(), 1);
         assert_eq!(b.try_sync(&remote, "one", Mode::Full, None).unwrap().errors.len(), 1);
         assert_eq!(b.all().len(), 2);
+    }
+
+    // --- Snippets ---
+
+    fn snippet(d: &Device, path: &str, text: &str) {
+        books::ensure_snippets(&d.db).unwrap();
+        files::write(&d.db, books::SNIPPETS, path, text).unwrap();
+    }
+    fn snippets(d: &Device) -> Vec<(String, String)> {
+        let entries = book_doc::read(&d.db, books::SNIPPETS, P).unwrap().map(|c| c.entries).unwrap_or_default();
+        entries.into_iter().map(|(p, t)| (p, t.unwrap_or("folder".into()))).collect()
+    }
+
+    #[test]
+    fn snippets_sync_unlisted() {
+        let (remote, a, b) = (FakeRemote::default(), Device::new("A"), Device::new("B"));
+        snippet(&a, "Oath.md", "I swear");
+        a.sync(&remote);
+        b.sync(&remote);
+        assert_eq!(snippets(&b), is(&[("Oath.md", "I swear")]));
+        assert!(books::list(&b.db).unwrap().is_empty());
+        let before = remote.calls();
+        a.sync(&remote);
+        b.sync(&remote);
+        assert_eq!(remote.calls(), before);
+    }
+
+    #[test]
+    fn snippets_made_on_both_are_joined() {
+        let (remote, a, b) = (FakeRemote::default(), Device::new("A"), Device::new("B"));
+        snippet(&a, "One.md", "1");
+        snippet(&b, "Two.md", "2");
+        a.sync(&remote);
+        b.sync(&remote);
+        a.sync(&remote);
+        assert_eq!(snippets(&a), is(&[("One.md", "1"), ("Two.md", "2")]));
+        assert_eq!(snippets(&b), snippets(&a));
+        assert!(books::list(&b.db).unwrap().is_empty(), "no copy of the book");
+    }
+
+    #[test]
+    fn snippets_changed_on_both_are_merged() {
+        let (remote, a, b) = (FakeRemote::default(), Device::new("A"), Device::new("B"));
+        for name in ["Both.md", "Gone.md", "Here.md", "Kept.md", "There.md"] {
+            snippet(&a, name, "old");
+        }
+        a.sync(&remote);
+        b.sync(&remote);
+        snippet(&a, "Both.md", "from a");
+        snippet(&a, "There.md", "from a");
+        snippet(&a, "Kept.md", "from a");
+        snippet(&b, "Both.md", "from b");
+        snippet(&b, "Here.md", "from b");
+        files::remove(&b.db, books::SNIPPETS, "Gone.md").unwrap();
+        files::remove(&b.db, books::SNIPPETS, "Kept.md").unwrap();
+        a.sync(&remote);
+        b.sync(&remote);
+        a.sync(&remote);
+        let all = is(&[("Both (from B).md", "from b"), ("Both.md", "from a"), ("Here.md", "from b"), ("Kept.md", "from a"), ("There.md", "from a")]);
+        assert_eq!(snippets(&b), all);
+        assert_eq!(snippets(&a), all);
+    }
+
+    #[test]
+    fn a_snippet_added_to_a_folder_deleted_elsewhere_keeps_it() {
+        let (remote, a, b) = (FakeRemote::default(), Device::new("A"), Device::new("B"));
+        books::ensure_snippets(&a.db).unwrap();
+        files::create_note(&a.db, books::SNIPPETS, "F/Old.md", "old").unwrap();
+        a.sync(&remote);
+        b.sync(&remote);
+        files::remove(&a.db, books::SNIPPETS, "F").unwrap();
+        snippet(&b, "F/New.md", "new");
+        a.sync(&remote);
+        b.sync(&remote);
+        a.sync(&remote);
+        assert_eq!(snippets(&a), is(&[("F", "folder"), ("F/New.md", "new")]));
+        assert_eq!(snippets(&b), snippets(&a));
+    }
+
+    #[test]
+    fn snippets_deleted_as_a_book_elsewhere_are_sent_again() {
+        let (remote, a) = (FakeRemote::default(), Device::new("A"));
+        snippet(&a, "One.md", "1");
+        a.sync(&remote);
+        remote.set_doc(books::SNIPPETS, "old-app", serde_json::json!({ "format": 1, "device": "Old", "deleted": true, "book": null }));
+        a.sync(&remote);
+        assert_eq!(snippets(&a), is(&[("One.md", "1")]));
+        assert!(!remote.deleted(books::SNIPPETS));
     }
 
     #[test]

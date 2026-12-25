@@ -177,6 +177,9 @@
       .gallery-tile.video::after { content: ""; position: absolute; top: 8px; right: 8px; width: 22px; height: 22px; border-radius: 50%; background: #000a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M9 7v10l8-5z'/%3E%3C/svg%3E") center / 16px no-repeat; }
       .gallery-tile span { padding: 6px 8px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .gallery-page > .muted { margin-top: 16px; }
+      /* As in the library's grid, the shadow widens the panel so synced books stay lined up with the rest. */
+      .assets-page .shelf.synced { --panel: color-mix(in srgb, #3b9eff 28%, var(--bg)); background: var(--panel); border-radius: 2px; box-shadow: 0 0 0 11px var(--panel), 0 0 0 12px #3b9eff, 0 0 20px 12px #3b9eff80; }
+      .assets-page .shelf.synced small { color: var(--fg); }
       .assets-page > .muted { max-width: 1200px; margin: 16px auto; }
       /* An image shown large from the library's Assets page. */
       .backdrop:has(> .asset-view) { padding: 3vh 16px; }

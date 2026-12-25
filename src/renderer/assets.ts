@@ -581,7 +581,7 @@ export function createAllAssets() {
     try {
       const [books, sections, images] = await Promise.all([api.books.list(), api.sections.list(), api.images.listAll()])
       const ordered = [null, ...sections].flatMap((s) => books.filter((b) => b.section === (s?.id ?? null) && images[b.id]))
-      const shown = ordered.map(({ id, title }) => ({ id, title, images: images[id] }))
+      const shown = ordered.map(({ id, title, synced }) => ({ id, title, synced, images: images[id] }))
       // Unchanged: the tiles, and the pictures they loaded, stay.
       const now = JSON.stringify(shown)
       if (now !== drawn) {
@@ -590,7 +590,7 @@ export function createAllAssets() {
         shelves.replaceChildren(...shown.map((b) => {
           const head = h('div', { class: 'section-head', title: 'Click to fold or unfold' },
             h('button', { class: 'icon fold', textContent: '▾' }),
-            h('h2', { textContent: b.title }),
+            h('h2', {}, b.title, ...(b.synced ? [h('span', { textContent: ' · ⟳', title: 'Synced with your other computers' })] : [])),
             h('small')
           )
           // The fold button's clicks land here too.
@@ -598,7 +598,7 @@ export function createAllAssets() {
             if (!folded.delete(b.id)) folded.add(b.id)
             apply()
           }
-          const el = h('section', { class: 'shelf' }, head, h('div', { class: 'gallery-grid' }, ...b.images.map(([name, folder]) => tile(b, name, folder))))
+          const el = h('section', { class: `shelf${b.synced ? ' synced' : ''}` }, head, h('div', { class: 'gallery-grid' }, ...b.images.map(([name, folder]) => tile(b, name, folder))))
           el.dataset.id = b.id
           return el
         }))

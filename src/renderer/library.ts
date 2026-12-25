@@ -66,6 +66,7 @@ function card(b: Book, reload: () => void, report: (e: string | null) => void, c
   const el: HTMLElement = section === undefined
     ? h('div', { class: 'book', tabIndex: 0 }, cover, h('b', { textContent: b.title }), h('small', { textContent: meta }))
     : h('tr', { tabIndex: 0 }, ...[b.title, section, String(b.notes), ago(b.ts)].map((cell) => h('td', {}, cell)))
+  el.classList.toggle('synced', b.synced)
   if (b.synced) el.lastElementChild!.append(h('span', { textContent: ' · ⟳', title: 'Synced with your other computers' }))
   const open = async () => report(await api.books.open(b.id))
   el.onclick = open

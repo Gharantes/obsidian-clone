@@ -50,6 +50,8 @@ const VIEWS: Record<string, string> = {
   list: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="13" width="18" height="7" rx="1"/><path d="M8 4v7M8 13v7"/></svg>'
 }
 
+const LIBRARY_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6 4 14M12 6v14M8 8v12M4 4v16"/></svg>'
+
 // A book in the grid or list, or, given what goes in its Section column, as a row of the table.
 function card(b: Book, reload: () => void, report: (e: string | null) => void, connected: () => boolean, section?: HTMLElement): HTMLElement {
   const cover = h('div', { class: 'cover' }, h('span', { textContent: b.title }))
@@ -100,7 +102,7 @@ function card(b: Book, reload: () => void, report: (e: string | null) => void, c
 // Main page: the books at the top, then each section's books, as grids of covers. Drag a book to
 // reorder it or move it into another section, and a section's header to move the section; click
 // the header to fold it. The books also show as a list, which works the same, or as a table, where
-// the section is a column that can be changed and nothing drags. Plus "New book", "New section" and "Import", and a ribbon with the Assets
+// the section is a column that can be changed and nothing drags. Plus "New book", "New section" and "Import", and a ribbon with the Library and Assets
 // page (every book's images), the AI sidebar (every book's chats) and Settings.
 export async function showLibrary(app: HTMLElement): Promise<void> {
   document.title = 'Library'
@@ -411,18 +413,21 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     deleted() {}
   })
   const settings = h('button', { class: 'icon', textContent: '⚙', title: 'Settings', onclick: () => openSettings() })
-  // The Assets page takes the books' place while its button is lit.
+  // The ribbon's Library and Assets buttons switch between the books and the Assets page; the one showing is lit.
   const assets = createAllAssets()
-  const assetsButton = h('button', { class: 'icon assets-toggle', innerHTML: IMAGE_ICON, title: 'Assets', ariaLabel: 'Assets', ariaPressed: 'false' })
-  assetsButton.onclick = () => {
-    const on = !root.hidden
+  const libraryButton = h('button', { class: 'icon library-toggle', innerHTML: LIBRARY_ICON, title: 'Library', ariaLabel: 'Library', onclick: () => showAssets(false) })
+  const assetsButton = h('button', { class: 'icon assets-toggle', innerHTML: IMAGE_ICON, title: 'Assets', ariaLabel: 'Assets', onclick: () => showAssets(!root.hidden) })
+  const showAssets = (on: boolean) => {
     assets.el.hidden = !on
     root.hidden = on
-    assetsButton.classList.toggle('on', on)
-    assetsButton.ariaPressed = String(on)
+    for (const [b, lit] of [[libraryButton, !on], [assetsButton, on]] as const) {
+      b.classList.toggle('on', lit)
+      b.ariaPressed = String(lit)
+    }
     if (on) assets.load()
   }
-  app.replaceChildren(h('aside', { class: 'ribbon' }, assetsButton, aiButton(ai), settings), root, assets.el, ai.panel)
+  showAssets(false)
+  app.replaceChildren(h('aside', { class: 'ribbon' }, libraryButton, assetsButton, aiButton(ai), settings), root, assets.el, ai.panel)
   document.addEventListener('keydown', (k) => {
     if (!(k.ctrlKey || k.metaKey) || k.altKey || k.shiftKey || k.key.toLowerCase() !== 'j') return
     k.preventDefault()

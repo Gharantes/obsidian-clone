@@ -11,12 +11,12 @@ AI sidebar.
 
 1. **Claude Code**: the default. It runs `claude -p` headless with no tools, so it uses your
    Claude subscription and needs no API key. It's not free, but it costs nothing extra if you
-   already pay for Claude. It's implemented in `src-tauri/src/ai.rs` (`claude_code`).
+   already pay for Claude. It's implemented in `src/main/ai.ts` (`claudeCode`).
 2. **OpenAI-compatible API**: any server with a `/chat/completions` endpoint. Almost every
    option below speaks this protocol, so trying one is just: paste a key in its section, press
    **Test**, then pick it and its model in the sidebar. Servers without a section go under
-   "Other OpenAI-compatible server". It's implemented in `src-tauri/src/ai.rs`
-   (`openai_compatible`); the list of providers (`APIS`) is in `src/renderer/settings.ts`.
+   "Other OpenAI-compatible server". It's implemented in `src/main/ai.ts`
+   (`openaiCompatible`); the list of providers (`APIS`) is in `src/renderer/settings.ts`.
    Each hosted provider has a fixed list of model ids there (checked 2026-10-25) that the
    sidebar's model dropdown shows. Local servers list whatever models they have (`GET /models`).
 

@@ -1,10 +1,10 @@
 {
   "compilerOptions": {
-    "target": "ES2023",
+    "target": "ESNext",
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "lib": [
-      "ES2023",
+      "ESNext",
       "DOM"
     ],
     "types": [

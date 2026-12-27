@@ -1,19 +1,16 @@
 // Opens the release page in the browser. Usage: npm run release
 import { exec, execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import {
-  compareVersions, isVersion, REPO, setVersion, summarize, versionProblem, type Job, type Row, type VersionFile,
-} from './release.ts'
+import { compareVersions, isVersion, REPO, summarize, versionProblem, type Job, type Row } from './release.ts'
 
 const PLATFORMS: Record<string, string[]> = { both: ['linux', 'windows'], linux: ['linux'], windows: ['windows'] }
-const TAURI_FILES: VersionFile[] = ['tauri.conf.json', 'Cargo.toml', 'Cargo.lock']
-const VERSION_FILES = ['package.json', 'package-lock.json', ...TAURI_FILES.map((file) => `src-tauri/${file}`)]
+const VERSION_FILES = ['package.json', 'package-lock.json']
 const API = `repos/${REPO}`
 
 interface State {
@@ -79,10 +76,6 @@ async function getStatus() {
 async function commitVersion(version: string) {
   try {
     await promisify(exec)(`npm version ${version} --no-git-tag-version --allow-same-version`)
-    for (const file of TAURI_FILES) {
-      const path = `src-tauri/${file}`
-      writeFileSync(path, setVersion(file, readFileSync(path, 'utf8'), version))
-    }
     if (await run('git', 'status', '--porcelain')) {
       await run('git', 'commit', '-m', `Version ${version}`, '--', ...VERSION_FILES)
     }

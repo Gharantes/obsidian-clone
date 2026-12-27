@@ -51,15 +51,13 @@ The books you choose can stay the same on all your computers, through a small se
 
 ## Develop
 
-Built with [Tauri](https://tauri.app): the UI is in `src/renderer`, the Rust backend in `src-tauri`.
-Needs Node and [Rust](https://rustup.rs) (plus the [Tauri prerequisites](https://tauri.app/start/prerequisites/) on Linux).
+Built with [Electron](https://www.electronjs.org): the UI is in `src/renderer`, the backend in `src/main`. Needs Node 24 or newer.
 
 ```sh
 npm install
-npm run tauri dev  # run the app (same as npm run dev)
-npm run build      # installers in src-tauri/target/release/bundle
-npm test           # frontend unit tests
-npm run test:rust  # backend unit tests
+npm run dev        # run the app; it restarts when the backend changes
+npm run build      # an installer for this system, in release/
+npm test
 npm run typecheck
 ```
 

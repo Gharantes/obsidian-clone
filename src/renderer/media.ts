@@ -1,5 +1,5 @@
 // The Assets hold images and videos; videos are shown with <video> wherever images use <img>.
-// Keep these extensions in step with images.rs.
+// Keep these extensions in step with src/main/images.ts.
 export const VIDEO_EXTS = ['mp4', 'm4v', 'mov', 'webm']
 export const ASSET_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', ...VIDEO_EXTS]
 

@@ -23,6 +23,9 @@ node_modules/
 dist/
 build/
 out/
+/release/
+# What is left of the Tauri version, when switching from main
+/src-tauri/
 coverage/
 target/
 *.log

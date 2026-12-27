@@ -1,0 +1,23 @@
+appId: com.obsidian-clone.desktop
+productName: Obsidian Clone
+directories:
+  output: release
+  buildResources: icons
+files:
+  - dist
+  - out
+  - src/main/preload.cjs
+  - package.json
+# Read by the app's updater; see RELEASE.md.
+publish:
+  provider: generic
+  url: https://github.com/Gharantes/obsidian-clone/releases/latest/download
+win:
+  target: nsis
+  artifactName: obsidian-clone-${version}-setup.${ext}
+nsis:
+  differentialPackage: false
+linux:
+  target: AppImage
+  category: Office
+  artifactName: obsidian-clone-${version}.${ext}

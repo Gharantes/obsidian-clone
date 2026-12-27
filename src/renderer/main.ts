@@ -1,6 +1,5 @@
 // Sets window.api; imported first because other modules use it as they load.
 import './api.ts'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 import { showBook } from './book.ts'
 import { showLibrary } from './library.ts'
 import { saveEdits } from './sync.ts'
@@ -12,9 +11,8 @@ for (const type of ['dragover', 'drop'] as const)
     if (ev.dataTransfer?.types.includes('Files')) ev.preventDefault()
   })
 
-// Closing the window saves its edits first; it closes when this is done. The library needs it too:
-// once a book's page has asked to be told, Tauri leaves closing to the page, even after a reload.
-getCurrentWindow().onCloseRequested(() => saveEdits().catch(() => {}))
+// Closing the window saves its edits first; it closes when this is done.
+window.api.app.saveOnClose(() => saveEdits().catch(() => {}))
 
 // Each window shows either the library or one book; switching between them reloads the window.
 const root = document.getElementById('app')!

@@ -1,6 +1,3 @@
-import { getVersion } from '@tauri-apps/api/app'
-import { relaunch } from '@tauri-apps/plugin-process'
-import { check, type Update } from '@tauri-apps/plugin-updater'
 import type { ApiConfig, Settings } from './api.ts'
 import { parseReply } from './prompt.ts'
 import { syncPage } from './sync.ts'
@@ -311,7 +308,7 @@ export async function openSettings(): Promise<void> {
 
   // About: the installed version and a button that looks for a newer release on GitHub (see RELEASE.md).
   const version = h('p', { class: 'hint' })
-  getVersion().then((v) => (version.textContent = `obsidian-clone ${v}`))
+  api.app.version().then((v) => (version.textContent = `obsidian-clone ${v}`))
   const updateResult = h('p', { class: 'hint' })
   const updateButton = h('button', {
     textContent: 'Check for updates',
@@ -320,14 +317,13 @@ export async function openSettings(): Promise<void> {
       updateResult.className = 'hint'
       try {
         if (pending) {
-          updateResult.textContent = `Downloading ${pending.version}…`
-          await pending.downloadAndInstall()
-          await relaunch()
+          updateResult.textContent = `Downloading ${pending}…`
+          await api.app.installUpdate()
           return
         }
         updateResult.textContent = 'Checking…'
-        pending = await check()
-        updateResult.textContent = pending ? `Version ${pending.version} is available.` : 'You have the latest version.'
+        pending = await api.app.checkUpdate()
+        updateResult.textContent = pending ? `Version ${pending} is available.` : 'You have the latest version.'
         if (pending) updateButton.textContent = 'Update and restart'
       } catch (e) {
         updateResult.className = 'error'
@@ -336,7 +332,7 @@ export async function openSettings(): Promise<void> {
       updateButton.disabled = false
     }
   })
-  let pending: Update | null = null
+  let pending: string | null = null
   const aboutPage = [version, h('div', { class: 'row-input' }, updateButton, updateResult)]
 
   // A sidebar of pages; clicking one shows it in place of the others.

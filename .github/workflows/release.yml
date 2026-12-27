@@ -22,25 +22,11 @@ jobs:
       - name: Get the code
         uses: actions/checkout@v4
 
-      - name: Install the Linux libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
-
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Restore the build cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          shared-key: checks
 
       - name: Install dependencies
         run: npm ci
@@ -48,11 +34,8 @@ jobs:
       - name: Check the types
         run: npm run typecheck
 
-      - name: Run the frontend tests
+      - name: Run the tests
         run: npm test
-
-      - name: Run the backend tests
-        run: npm run test:rust
 
   build:
     name: Build ${{ matrix.os }}
@@ -64,50 +47,26 @@ jobs:
       - name: Get the code
         uses: actions/checkout@v4
 
-      - name: Install the Linux libraries
-        if: matrix.os == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
-
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      # The cache warm-cache.yml saves.
-      - name: Restore the build cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          shared-key: ${{ matrix.os }}
-          save-if: false
-
       - name: Install dependencies
         run: npm ci
 
-      - name: Build and sign the installers
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: npx tauri build --bundles ${{ matrix.os == 'linux' && 'appimage' || 'nsis,msi' }}
-
-      - name: Collect the installers
-        shell: bash
-        run: |
-          mkdir installers
-          find src-tauri/target/release/bundle -maxdepth 2 -type f \
-            \( -name '*.AppImage*' -o -name '*.exe*' -o -name '*.msi*' \) -exec cp {} installers/ \;
+      - name: Build the installer
+        run: npm run build
 
       - name: Upload the installers
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.os }}
-          path: installers
+          path: |
+            release/*.AppImage
+            release/*.exe
+            release/latest*.yml
           if-no-files-found: error
 
   publish:
@@ -134,7 +93,12 @@ jobs:
           merge-multiple: true
 
       - name: Get the previous update files
-        run: gh release download --pattern 'latest*.json' --dir previous
+        run: |
+          mkdir previous
+          # The first release with these files has none before it.
+          if gh release view --json assets --jq '.assets[].name' > assets && grep -q '^latest.*\.yml$' assets; then
+            gh release download --pattern 'latest*.yml' --dir previous
+          fi
 
       - name: Write the update files
         run: node scripts/release/update-files.ts installers previous

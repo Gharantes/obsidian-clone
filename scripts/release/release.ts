@@ -28,19 +28,6 @@ export function versionProblem(version: string, used: string[]): string | null {
   return highest && compareVersions(version, highest) < 0 ? `Must be higher than ${highest}.` : null
 }
 
-const VERSION_PLACES = {
-  'tauri.conf.json': /("version":\s*")[^"]+/,
-  'Cargo.toml': /(\[package\][^[]*?\nversion\s*=\s*")[^"]+/,
-  'Cargo.lock': /(\nname = "obsidian-clone"\r?\nversion = ")[^"]+/,
-}
-export type VersionFile = keyof typeof VERSION_PLACES
-
-/** The text of a src-tauri file with the app's version replaced. */
-export function setVersion(file: VersionFile, text: string, version: string) {
-  if (!VERSION_PLACES[file].test(text)) throw new Error(`Version not found in ${file}.`)
-  return text.replace(VERSION_PLACES[file], (_, before) => before + version)
-}
-
 const fraction = (job?: Job) => {
   if (job?.status === 'completed') return 1
   const steps = job?.steps ?? []
@@ -72,43 +59,19 @@ export function summarize(jobs: Job[], builds: string[]): { value: number; rows:
   }
 }
 
-// The installer each updater key downloads.
-const INSTALLERS = {
-  linux: { 'linux-x86_64': '.AppImage' },
-  windows: { 'windows-x86_64': '.msi', 'windows-x86_64-msi': '.msi', 'windows-x86_64-nsis': '.exe' },
-}
+// What electron-builder writes for each system, and the app's updater reads.
+const UPDATE_FILES = ['latest.yml', 'latest-linux.yml']
 
 /**
- * The update files of a release, from its .sig files and the previous release's update files.
- * A system that was not built keeps its previous file.
+ * The update files of a release, from the ones just built and the previous release's. They point at
+ * their own release, since a system that was not built keeps its previous file.
  */
-export function updateFiles(
-  version: string,
-  date: string,
-  signatures: Record<string, string>,
-  previous: Record<string, string>,
-): Record<string, string> {
-  if (!Object.keys(signatures).length) throw new Error('No signature (.sig) files found.')
-
-  const build = (installers: Record<string, string>) => {
-    const find = (ending: string) => Object.keys(signatures).find((name) => name.endsWith(`${ending}.sig`))
-    if (!Object.values(installers).some(find)) return undefined
-    const platforms = Object.entries(installers).map(([key, ending]) => {
-      const name = find(ending)
-      if (!name) throw new Error(`No signature for the ${ending} installer.`)
-      const url = `https://github.com/${REPO}/releases/download/v${version}/${name.replace(/\.sig$/, '')}`
-      return [key, { signature: signatures[name], url }]
-    })
-    return JSON.stringify({ version, notes: '', pub_date: date, platforms: Object.fromEntries(platforms) }, null, 2)
+export function updateFiles(version: string, built: Record<string, string>, previous: Record<string, string>): Record<string, string> {
+  if (!UPDATE_FILES.some((name) => built[name])) throw new Error('No update files (latest*.yml) were built.')
+  const files: Record<string, string> = {}
+  for (const name of UPDATE_FILES) {
+    const text = built[name]?.replace(/^([\s-]*(?:url|path): )(\S+)$/gm, `$1https://github.com/${REPO}/releases/download/v${version}/$2`) ?? previous[name]
+    if (text) files[name] = text
   }
-
-  const linux = build(INSTALLERS.linux) ?? previous['latest-linux.json']
-  const windows = build(INSTALLERS.windows) ?? previous['latest-windows.json'] ?? previous['latest.json']
-  if (!windows) throw new Error('The previous release has no update file for Windows.')
-  return {
-    ...(linux && { 'latest-linux.json': linux }),
-    'latest-windows.json': windows,
-    // Read by versions up to 0.0.8.
-    'latest.json': windows,
-  }
+  return files
 }

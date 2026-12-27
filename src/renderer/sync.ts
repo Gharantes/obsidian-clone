@@ -2,7 +2,7 @@ import type { Settings, SyncStatus } from './api.ts'
 import { ago, h } from './ui.ts'
 
 // Syncing as the windows show it: the status line, the Settings page and the bar over a book that
-// has a newer version. The backend decides when and how (src-tauri/src/sync_run.rs and sync.rs).
+// has a newer version. The backend decides when and how (src/main/syncRun.ts and sync.ts).
 
 export function statusText(s: SyncStatus): string {
   if (!s.connected) return ''
@@ -11,7 +11,7 @@ export function statusText(s: SyncStatus): string {
 }
 
 // Saves what's still waiting to be saved: the editor and the Details and Tags pages do so on
-// beforeunload, but closing a Tauri window doesn't send one. Resolves once it's all stored, since
+// beforeunload, but the backend closes windows without sending one. Resolves once it's all stored, since
 // the backend takes the calls in order.
 export async function saveEdits(): Promise<void> {
   window.dispatchEvent(new Event('beforeunload'))

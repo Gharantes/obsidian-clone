@@ -2,33 +2,34 @@
   "name": "obsidian-clone",
   "version": "0.0.10",
   "private": true,
+  "main": "out/main.js",
   "scripts": {
-    "dev": "tauri dev",
-    "build": "tauri build",
+    "dev": "node scripts/dev.ts",
+    "build": "vite build && vite build -c vite.main.config.ts && electron-builder --publish never",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --test \"src/**/*.test.ts\" \"scripts/**/*.test.ts\"",
-    "tauri": "tauri",
-    "web:dev": "vite",
-    "web:build": "vite build",
-    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "release": "node scripts/release/main.ts"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.3",
-    "@types/node": "^26.6.5",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.4"
-  },
-  "dependencies": {
     "@codemirror/lang-markdown": "^6.5.2",
     "@codemirror/language": "^6.13.1",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.14",
     "@lezer/highlight": "^1.2.5",
-    "@tauri-apps/api": "^2.12.4",
-    "@tauri-apps/plugin-process": "^2.4.0",
-    "@tauri-apps/plugin-updater": "^2.14.1",
-    "codemirror": "^6.0.2"
+    "@types/node": "^26.6.5",
+    "@types/yauzl": "^3.4.0",
+    "@types/yazl": "^3.3.1",
+    "codemirror": "^6.0.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "sharp": "^0.35.6",
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
   },
   "type": "module"
 }

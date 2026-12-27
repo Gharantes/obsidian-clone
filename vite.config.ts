@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite'
 
-// The frontend Tauri loads: served on a fixed port in dev, built into dist/ for `tauri build`.
+// The page the windows load: served on a fixed port in dev, built into dist/ for the installed app.
 export default defineConfig({
   root: 'src/renderer',
   clearScreen: false,

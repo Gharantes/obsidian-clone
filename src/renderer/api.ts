@@ -1,9 +1,21 @@
-import { convertFileSrc, invoke as send } from '@tauri-apps/api/core'
-import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { holdable } from './hold.ts'
 import { buildPrompt, LIBRARY_SYSTEM, mentioned, outline, SYSTEM, type AiRequest, type Turn } from './prompt.ts'
 
+// From src/main/preload.cjs.
+declare const backend: {
+  invoke(command: string, args?: unknown): Promise<{ value: any } | { error: string }>
+  on(event: string, cb: (payload: any) => void): () => void
+}
+
+// Rejects with the error's text.
+async function send(command: string, args?: unknown) {
+  const reply = await backend.invoke(command, args)
+  if ('error' in reply) throw reply.error
+  return reply.value
+}
+
 const { invoke, hold } = holdable(send)
+const windowId: Promise<number> = send('window_id')
 
 // Folders only organize notes: they carry `children` and have no text of their own.
 export type Entry = { path: string; name: string; folder: boolean; children?: Entry[] }
@@ -65,9 +77,7 @@ export type SyncStatus = {
 
 type Moved = Promise<{ path: string } | { error: string }>
 
-const on = (event: string, cb: (payload: any) => void) => void getCurrentWebviewWindow().listen(event, (e) => cb(e.payload))
-
-// The backend API (src-tauri). File paths are book-relative.
+// The backend API (src/main/main.ts). File paths are book-relative.
 // Calls that can fail for a user-facing reason resolve to an error message (or null).
 const books = {
   list: (): Promise<Book[]> => invoke('book_list'),
@@ -120,7 +130,7 @@ const files = notes(false)
 const snippets = {
   ...notes(true),
   // Called when another window or a sync changed them.
-  onChanged: (cb: () => void) => on('snippets-changed', (window: string) => window !== getCurrentWebviewWindow().label && cb())
+  onChanged: (cb: () => void) => void backend.on('snippets-changed', async (window: number | null) => window !== (await windowId) && cb())
 }
 
 // An AI chat. `note`: the one open when it started. `book`: null when it started in the library.
@@ -175,9 +185,7 @@ const images = {
   // Adds a file dropped from the system into the folder, like import; resolves to its path, and
   // rejects with a message when it isn't an image or video.
   drop: async (folder: string, file: File): Promise<string> =>
-    invoke('image_drop', new Uint8Array(await file.arrayBuffer()), {
-      headers: { folder: encodeURIComponent(folder), name: encodeURIComponent(file.name) }
-    }),
+    invoke('image_drop', { folder, name: file.name, data: new Uint8Array(await file.arrayBuffer()) }),
   // Downloads a pixiv artwork's images (link or id) into folder/<artwork id>, skipping ones already
   // there; rejects with a message when nothing could be downloaded.
   importPixiv: (folder: string, link: string): Promise<{ paths: string[]; error: string | null }> => invoke('image_import_pixiv', { folder, link }),
@@ -197,7 +205,7 @@ const images = {
   rename: (path: string, newName: string): Moved => invoke('image_rename', { path, newName }),
   // Asks where to save a copy; resolves to an error message, or null.
   save: (path: string): Promise<string | null> => invoke('image_save', { path }),
-  url: (book: string, path: string) => convertFileSrc(`${book}/${path}`, 'img'),
+  url: (book: string, path: string) => `img://localhost/${encodeURIComponent(`${book}/${path}`)}`,
   // A copy about 400px on its short side, for covers and tiles; made the first time it's shown.
   thumb: (book: string, path: string) => `${images.url(book, path)}?thumb`
 }
@@ -206,10 +214,7 @@ const images = {
 const sync = {
   status: (): Promise<SyncStatus> => invoke('sync_status'),
   // Called with each change; returns a function that stops it.
-  onStatus: (cb: (s: SyncStatus) => void): (() => void) => {
-    const listening = getCurrentWebviewWindow().listen<SyncStatus>('sync-status', (e) => cb(e.payload))
-    return () => void listening.then((stop) => stop())
-  },
+  onStatus: (cb: (s: SyncStatus) => void): (() => void) => backend.on('sync-status', cb),
   now: (): Promise<void> => invoke('sync_now'),
   connect: (address: string, key: string, device: string): Promise<string | null> => invoke('sync_connect', { address, key, device }),
   // Rejects with a message when the service can't be reached.
@@ -226,7 +231,22 @@ const sync = {
   }
 }
 
+// The app itself: its version, and newer ones on GitHub (see RELEASE.md).
+const app = {
+  version: (): Promise<string> => invoke('app_version'),
+  // The newer version there is, or null. Rejects with a message, like installUpdate.
+  checkUpdate: (): Promise<string | null> => invoke('update_check'),
+  // Downloads it, closes the windows and starts it.
+  installUpdate: (): Promise<void> => invoke('update_install'),
+  // Has the window wait for `save` when it's closed.
+  async saveOnClose(save: () => Promise<void>) {
+    backend.on('close-requested', () => save().finally(() => send('window_close')))
+    await send('window_saves')
+  }
+}
+
 export const api = {
+  app,
   books,
   sections,
   files,
@@ -241,7 +261,7 @@ export const api = {
     generate,
     chats,
     cancel: (id: string): Promise<void> => invoke('ai_cancel', { id }),
-    onChunk: (cb: (id: string, text: string) => void) => on('ai-chunk', ([id, text]) => cb(id, text)),
+    onChunk: (cb: (id: string, text: string) => void) => void backend.on('ai-chunk', ([id, text]) => cb(id, text)),
     detectClaude: (): Promise<string | null> => invoke('ai_detect_claude'),
     // Model ids a local or custom server offers; empty when it can't be reached.
     models: (provider: string): Promise<string[]> => invoke('ai_models', { provider }),

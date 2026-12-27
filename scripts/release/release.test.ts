@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { setVersion, summarize, updateFiles, versionProblem, type Job } from './release.ts'
+import { summarize, updateFiles, versionProblem, type Job } from './release.ts'
 
 test('only versions above the highest released one are allowed', () => {
   const used = ['0.9.0', '0.10.0', '0.2.0']
@@ -12,22 +12,6 @@ test('only versions above the highest released one are allowed', () => {
   for (const bad of ['', '1', '1.2', 'v1.2.3', '1.2.3-beta', '01.2.3', '1.2.3; ls']) {
     assert.match(versionProblem(bad, used)!, /three numbers/, bad)
   }
-})
-
-test('the version changes only where it belongs', () => {
-  assert.equal(
-    setVersion('tauri.conf.json', '{\n  "version": "0.0.8",\n  "x": { "version": "1.0.0" }\n}', '0.1.0'),
-    '{\n  "version": "0.1.0",\n  "x": { "version": "1.0.0" }\n}',
-  )
-  assert.equal(
-    setVersion('Cargo.toml', '[package]\nname = "app"\nversion = "0.0.8"\n\n[dependencies]\nzip = { version = "9.0.5" }\n', '0.1.0'),
-    '[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nzip = { version = "9.0.5" }\n',
-  )
-  assert.equal(
-    setVersion('Cargo.lock', 'name = "a"\nversion = "1.0.0"\n\nname = "obsidian-clone"\nversion = "0.0.8"\n', '0.1.0'),
-    'name = "a"\nversion = "1.0.0"\n\nname = "obsidian-clone"\nversion = "0.1.0"\n',
-  )
-  assert.throws(() => setVersion('Cargo.toml', '[dependencies]\nversion = "1.0.0"\n', '0.1.0'), /Cargo\.toml/)
 })
 
 test('progress follows the GitHub jobs', () => {
@@ -61,48 +45,33 @@ test('progress follows the GitHub jobs', () => {
   })
 })
 
-const LINUX = { 'app_0.1.0_amd64.AppImage.sig': 'linux-sig' }
-const WINDOWS = { 'app_0.1.0_x64_en-US.msi.sig': 'msi-sig', 'app_0.1.0_x64-setup.exe.sig': 'exe-sig' }
+const yml = (file: string) => `version: 0.1.0
+files:
+  - url: ${file}
+    sha512: abc/url==
+    size: 5
+path: ${file}
+sha512: abc/url==
+releaseDate: '2026-01-01T00:00:00.000Z'
+`
 const url = (file: string) => `https://github.com/Gharantes/obsidian-clone/releases/download/v0.1.0/${file}`
+const WINDOWS = { 'latest.yml': yml('app-setup.exe') }
+const LINUX = { 'latest-linux.yml': yml('app.AppImage') }
 
-test('each system gets its own update file', () => {
-  const files = updateFiles('0.1.0', '2026-01-01T00:00:00Z', { ...LINUX, ...WINDOWS }, {})
-  assert.deepEqual(Object.keys(files).sort(), ['latest-linux.json', 'latest-windows.json', 'latest.json'])
-  assert.equal(files['latest.json'], files['latest-windows.json'])
-  assert.deepEqual(JSON.parse(files['latest-linux.json']), {
-    version: '0.1.0',
-    notes: '',
-    pub_date: '2026-01-01T00:00:00Z',
-    platforms: { 'linux-x86_64': { signature: 'linux-sig', url: url('app_0.1.0_amd64.AppImage') } },
-  })
-  const msi = { signature: 'msi-sig', url: url('app_0.1.0_x64_en-US.msi') }
-  assert.deepEqual(JSON.parse(files['latest-windows.json']).platforms, {
-    'windows-x86_64': msi,
-    'windows-x86_64-msi': msi,
-    'windows-x86_64-nsis': { signature: 'exe-sig', url: url('app_0.1.0_x64-setup.exe') },
+test('update files point at the installers of their release', () => {
+  assert.deepEqual(updateFiles('0.1.0', { ...LINUX, ...WINDOWS }, {}), {
+    'latest.yml': yml(url('app-setup.exe')),
+    'latest-linux.yml': yml(url('app.AppImage')),
   })
 })
 
 test('a release for one system keeps the update file of the other', () => {
-  const previous = { 'latest.json': 'old', 'latest-linux.json': 'linux', 'latest-windows.json': 'windows' }
-
-  const linux = updateFiles('0.1.0', '', LINUX, previous)
-  assert.equal(linux['latest-windows.json'], 'windows')
-  assert.equal(linux['latest.json'], 'windows')
-  assert.equal(JSON.parse(linux['latest-linux.json']).version, '0.1.0')
-
-  const windows = updateFiles('0.1.0', '', WINDOWS, previous)
-  assert.equal(windows['latest-linux.json'], 'linux')
-  assert.equal(JSON.parse(windows['latest.json']).version, '0.1.0')
+  const previous = { 'latest.yml': 'windows', 'latest-linux.yml': 'linux' }
+  assert.deepEqual(updateFiles('0.1.0', LINUX, previous), { 'latest.yml': 'windows', 'latest-linux.yml': yml(url('app.AppImage')) })
+  assert.deepEqual(updateFiles('0.1.0', WINDOWS, previous), { 'latest.yml': yml(url('app-setup.exe')), 'latest-linux.yml': 'linux' })
+  assert.deepEqual(Object.keys(updateFiles('0.1.0', LINUX, {})), ['latest-linux.yml'])
 })
 
-test('releases from before the split only have latest.json, for Windows', () => {
-  assert.equal(updateFiles('0.1.0', '', LINUX, { 'latest.json': 'old' })['latest-windows.json'], 'old')
-  assert.equal('latest-linux.json' in updateFiles('0.1.0', '', WINDOWS, { 'latest.json': 'old' }), false)
-})
-
-test('a release that would break updates is refused', () => {
-  assert.throws(() => updateFiles('0.1.0', '', {}, { 'latest.json': 'old' }), /signature/)
-  assert.throws(() => updateFiles('0.1.0', '', { 'app_0.1.0_x64-setup.exe.sig': 's' }, {}), /\.msi/)
-  assert.throws(() => updateFiles('0.1.0', '', LINUX, {}), /Windows/)
+test('a release without update files is refused', () => {
+  assert.throws(() => updateFiles('0.1.0', {}, { 'latest.yml': 'windows' }), /update files/)
 })

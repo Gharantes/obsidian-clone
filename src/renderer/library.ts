@@ -5,7 +5,7 @@ import { createSnippetsPage } from './book.ts'
 import { openSettings } from './settings.ts'
 import { SNIPPETS_ICON } from './snippets.ts'
 import { syncStatus } from './sync.ts'
-import { ago, ask, h, modal, showMenu } from './ui.ts'
+import { ago, ask, choose, h, modal, showMenu, type MenuItem } from './ui.ts'
 
 const { api } = window
 
@@ -55,7 +55,8 @@ const VIEWS: Record<string, string> = {
 const LIBRARY_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6 4 14M12 6v14M8 8v12M4 4v16"/></svg>'
 
 // A book in the grid or list, or, given what goes in its Section column, as a row of the table.
-function card(b: Book, reload: () => void, report: (e: string | null) => void, connected: () => boolean, section?: HTMLElement): HTMLElement {
+// `moves` are more items for its menu.
+function card(b: Book, reload: () => void, report: (e: string | null) => void, connected: () => boolean, moves: MenuItem[], section?: HTMLElement): HTMLElement {
   const cover = h('div', { class: 'cover' }, h('span', { textContent: b.title }))
   cover.style.setProperty('--cover', b.color)
   if (b.cover) {
@@ -81,8 +82,9 @@ function card(b: Book, reload: () => void, report: (e: string | null) => void, c
   el.oncontextmenu = (ev) =>
     showMenu(ev, [
       { label: 'Open', run: open },
-      { label: 'Open in new window', run: run(() => api.books.open(b.id, true)) },
+      ...(api.phone ? [] : [{ label: 'Open in new window', run: run(() => api.books.open(b.id, true)) }]),
       '-',
+      ...moves,
       {
         label: 'Rename…',
         run: () =>
@@ -130,7 +132,8 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
   // `place` moves `el` to where the pointer is, `drop` saves (or, when not `save`, undoes) it.
   let dragged: HTMLElement | null = null
   const follow = (down: PointerEvent, el: HTMLElement, handle: HTMLElement, place: (x: number, y: number) => void, drop: (save: boolean) => unknown) => {
-    if (down.button !== 0 || dragged) return
+    // A finger scrolls; the phone's menus move things.
+    if (down.button !== 0 || dragged || down.pointerType === 'touch') return
     const r = handle.getBoundingClientRect()
     const dx = down.clientX - r.left
     const dy = down.clientY - r.top
@@ -259,9 +262,37 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     }
   }
 
+  // The phone's ways to do what dragging does: a book's, among those of its section, and a section's.
+  const swap = <T>(list: T[], i: number, j: number) => list.with(i, list[j]).with(j, list[i])
+  const bookMoves = (b: Book): MenuItem[] => {
+    if (!api.phone) return []
+    const ids = books.filter((o) => o.section === b.section).map((o) => o.id)
+    const i = ids.indexOf(b.id)
+    const move = (label: string, j: number) => (j < 0 || j >= ids.length ? [] : [{ label, run: () => api.books.reorder(b.section, swap(ids, i, j)).then(reload) }])
+    const toSection = async () => {
+      const others = [{ id: null, title: 'No section' }, ...sections].filter((s) => s.id !== b.section)
+      const to = await choose(`Move "${b.title}" to`, others.map((s) => [s.title, s.id]))
+      if (to !== undefined) await moveTo(b, to)
+    }
+    return [...move('Move earlier', i - 1), ...move('Move later', i + 1), ...(sections.length ? [{ label: 'Move to section…', run: toSection }] : [])]
+  }
+  const sectionMoves = (s: Section): MenuItem[] => {
+    if (!api.phone) return []
+    const ids = sections.map((o) => o.id)
+    const i = ids.indexOf(s.id)
+    const move = (label: string, j: number) => (j < 0 || j >= ids.length ? [] : [{ label, run: () => api.sections.reorder(swap(ids, i, j)).then(reload) }])
+    return [...move('Move up', i - 1), ...move('Move down', i + 1)]
+  }
+  // Puts a book at the end of a section.
+  const moveTo = async (b: Book, section: string | null) => {
+    await api.books.reorder(section, [...books.filter((o) => o.section === section).map((o) => o.id), b.id])
+    await reload()
+  }
+
   const sectionMenu = (s: Section) => (ev: MouseEvent) =>
     showMenu(ev, [
       { label: 'Rename…', run: () => ask('Rename section', { value: s.title, ok: 'Rename', check: (v) => api.sections.rename(s.id, v) }).then(reload) },
+      ...sectionMoves(s),
       {
         label: 'Delete section',
         danger: true,
@@ -284,7 +315,7 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     grid.dataset.section = section?.id ?? ''
     if (!folded) {
       const cards = shown.map((b) => {
-        const el = card(b, reload, report, () => connected)
+        const el = card(b, reload, report, () => connected, bookMoves(b))
         if (!q) draggableBook(el, b.id)
         return el
       })
@@ -324,11 +355,7 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     pick.value = b.section ?? ''
     // The row would open the book.
     pick.onclick = pick.onkeydown = (ev: Event) => ev.stopPropagation()
-    pick.onchange = async () => {
-      const section = pick.value || null
-      await api.books.reorder(section, [...books.filter((o) => o.section === section).map((o) => o.id), b.id])
-      await reload()
-    }
+    pick.onchange = () => moveTo(b, pick.value || null)
     return pick
   }
 
@@ -337,7 +364,7 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
     const rows = [null, ...sections].flatMap((s) =>
       books
         .filter((b) => b.section === (s?.id ?? null) && b.title.toLowerCase().includes(q))
-        .map((b) => card(b, reload, report, () => connected, sectionPicker(b)))
+        .map((b) => card(b, reload, report, () => connected, bookMoves(b), sectionPicker(b)))
     )
     if (q && !rows.length) return []
     const add = h('button', { textContent: '+ New book', onclick: () => newBook(covers) })
@@ -387,8 +414,9 @@ export async function showLibrary(app: HTMLElement): Promise<void> {
       }),
       h('button', {
         textContent: 'Import…',
-        onclick: (ev: MouseEvent) =>
-          showMenu(ev, [
+        onclick: async (ev: MouseEvent) =>
+          // Android's file picker has no folders.
+          api.phone ? report(await api.books.import(true)) : showMenu(ev, [
             { label: 'Folder…', run: async () => report(await api.books.import(false)) },
             { label: '.zip file…', run: async () => report(await api.books.import(true)) }
           ])

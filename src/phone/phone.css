@@ -1,0 +1,59 @@
+/* The phone app's layout, over the styles in src/renderer/index.html. */
+.phone { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.phone body { user-select: none; overscroll-behavior: none; }
+.phone :is(input, textarea, .cm-editor, .msg, .error, .hint) { user-select: text; }
+.phone :is(input, select, textarea) { font-size: 16px; }
+.phone button.icon { min-width: 40px; min-height: 40px; }
+
+/* The ribbon is a bar at the bottom, and what it opens covers the page above it. */
+.phone :is(.library-view, #app.book-view) { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
+.phone :is(.library-view, #app.book-view) > * { grid-area: 1 / 1; min-width: 0; min-height: 0; }
+.phone :is(.library-view, #app.book-view) > .ribbon { grid-area: 2 / 1; width: auto; flex-direction: row; justify-content: space-around; padding: 2px 4px; border: 0; border-top: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.phone .ribbon button.icon { flex: none; width: 42px; height: 42px; margin: 0; }
+.phone .book-view nav { width: auto; border: 0; z-index: 1; }
+.phone .ai-panel { width: auto !important; border: 0; z-index: 2; }
+.phone .ai-panel .grip { display: none; }
+.phone .ai-panel textarea { height: 84px; }
+.phone .ai-panel .chat .icon { visibility: visible; }
+
+/* The snippets page: its tree above the snippet that's open. */
+.phone .snippets-page { flex-direction: column; }
+.phone .snippets-page nav { flex: 0 1 auto; max-height: 40%; border-bottom: 1px solid var(--line); }
+.phone .snippets-page main { min-height: 0; }
+
+/* Rows and menus big enough for a finger. */
+.phone .row { padding-block: 9px; font-size: 16px; }
+.phone .book-view .actions button { padding: 9px 6px; }
+.phone .menu { max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; }
+.phone .menu button { padding: 11px 16px; font-size: 16px; }
+.phone .tab { padding-block: 8px; }
+.phone .tab button { visibility: visible; padding: 4px 9px; }
+.phone .cm-content { padding-inline: 10px; }
+.phone .placeholder { margin-top: 20vh; }
+.phone .placeholder .links { flex-wrap: wrap; }
+
+/* The library. */
+.phone .library { padding: 16px 16px 32px; }
+.phone .library header { flex-wrap: wrap; }
+.phone .library header input { order: 1; flex: 1 1 100%; width: auto; }
+.phone .grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 24px 20px; }
+.phone .book.add .cover { width: 100%; }
+.phone .grid:empty::after { content: "Hold a book and choose Move to section…"; }
+.phone .shelves:has(> table) { overflow-x: auto; }
+.phone .details-page { padding: 16px 16px 40px; }
+.phone .details-body { width: 100%; }
+.phone .details-body > section { width: 100%; }
+.phone .details-cover .cover { width: 160px; }
+.phone .gallery-grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 10px; }
+
+/* Dialogs. */
+.phone .backdrop { padding: 16px 12px; }
+.phone .dialog { max-height: 100%; }
+.phone .dialog button { padding-block: 9px; }
+.phone .dialog.settings { width: 100%; height: 100%; }
+.phone .settings-layout { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+.phone .settings-layout nav { flex-direction: row; overflow-x: auto; scrollbar-width: none; padding: 0 0 6px; border: 0; border-bottom: 1px solid var(--line); }
+.phone .settings-layout nav button { flex: none; }
+.phone .field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.phone .choices { display: flex; flex-direction: column; gap: 2px; }
+.phone .choices button { border: 0; background: none; text-align: left; }

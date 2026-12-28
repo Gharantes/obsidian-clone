@@ -2,7 +2,7 @@ import { movePath, parentOf } from './explorer.ts'
 import { isVideo, videoPreview } from './media.ts'
 import { imagePicker } from './settings.ts'
 import { imageTab } from './tabs.ts'
-import { ask, h, modal, showMenu, type MenuItem } from './ui.ts'
+import { ask, choose, h, modal, showMenu, type MenuItem } from './ui.ts'
 
 const { api } = window
 
@@ -262,6 +262,15 @@ export function createAssets(o: AssetsOpts) {
     load()
   }
 
+  // The phone's way to do what dragging does.
+  async function moveTo(d: Dragged) {
+    const path = 'image' in d ? d.image : d.folder
+    const dests = ['', ...folders].filter((f) => f !== parentOf(path) && !('folder' in d && under(f, d.folder)))
+    const dest = await choose(`Move "${baseName(path)}" to`, dests.map((f) => [f || 'Top level', f]))
+    if (dest !== undefined) move(d, dest)
+  }
+  const moveItem = (d: Dragged): MenuItem[] => (api.phone ? [{ label: 'Move to folder…', run: () => moveTo(d) }] : [])
+
   // Keeps expanded folders in step with a folder's rename or move.
   function moved(from: string, to: string) {
     for (const p of [...expanded]) expanded.delete(p) && expanded.add(movePath(p, from, to))
@@ -403,6 +412,7 @@ export function createAssets(o: AssetsOpts) {
     { label: 'New folder', run: () => newFolder(path) },
     '-',
     { label: 'Rename…', run: () => renameFolder(path) },
+    ...moveItem({ folder: path }),
     { label: 'Delete', danger: true, run: () => removeFolder(path) }
   ]
 
@@ -412,18 +422,19 @@ export function createAssets(o: AssetsOpts) {
       { label: 'Open in new tab', run: () => o.open(imageTab(path), true) },
       '-',
       { label: 'Rename…', run: () => rename(path) },
+      ...moveItem({ image: path }),
       { label: 'Download…', run: () => download(path) },
       { label: 'Delete', danger: true, run: () => remove(path) }
     ])
 
-  list.oncontextmenu = (ev) =>
-    showMenu(ev, [
-      { label: 'Add images or videos…', run: () => addImages('') },
-      { label: 'Add from pixiv…', run: () => addFromPixiv('') },
-      { label: 'Add from Reddit…', run: () => addFromReddit('') },
-      { label: 'Generate image…', run: () => generateInto('') },
-      { label: 'New folder', run: () => newFolder('') }
-    ])
+  const addMenu = (): MenuItem[] => [
+    { label: 'Add images or videos…', run: () => addImages('') },
+    { label: 'Add from pixiv…', run: () => addFromPixiv('') },
+    { label: 'Add from Reddit…', run: () => addFromReddit('') },
+    { label: 'Generate image…', run: () => generateInto('') },
+    { label: 'New folder', run: () => newFolder('') }
+  ]
+  list.oncontextmenu = (ev) => showMenu(ev, addMenu())
   dropTarget(list, '')
 
   function select(path: string | null) {
@@ -432,6 +443,8 @@ export function createAssets(o: AssetsOpts) {
   }
 
   const actions = h('div', { class: 'actions' },
+    // Where there's no right-click, and little empty space to hold.
+    ...(api.phone ? [h('button', { textContent: '+ Add…', onclick: (ev: MouseEvent) => showMenu(ev, addMenu()) })] : []),
     h('button', { class: 'grid-view', innerHTML: GRID, title: 'Show all images and videos in a grid', onclick: () => o.gallery() })
   )
   return { el: h('div', { class: 'panel' }, actions, list), load, select, menu }

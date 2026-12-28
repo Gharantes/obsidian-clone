@@ -122,7 +122,7 @@ export function createAi(o: Hooks) {
 
   // A button under a reply that opens a note it changed.
   const chip = (foot: HTMLElement, path: string, verb = '') =>
-    foot.append(h('button', { class: 'note-link', textContent: `${verb}${noteName(path)}`, title: 'Open note', onclick: () => o.open(path) }))
+    foot.append(h('button', { class: 'note-link', textContent: `${verb}${noteName(path)}`, title: 'Open note', onclick: () => (o.open(path), window.api.phone && hide()) }))
 
   // Shows a chat: a new empty one, or saved messages.
   function load(id: string | null, turns: Turn[]) {
@@ -190,7 +190,8 @@ export function createAi(o: Hooks) {
   function hide() {
     panel.hidden = true
     closeSuggest()
-    o.view()?.focus()
+    // On the phone that would open the keyboard.
+    if (!window.api.phone) o.view()?.focus()
   }
 
   // Typing [[ suggests notes; Enter or Tab (or a click) completes the link.

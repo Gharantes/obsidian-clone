@@ -1,0 +1,7 @@
+{
+  "appId": "com.obsidianclone.app",
+  "appName": "Obsidian Clone",
+  "webDir": "dist-phone",
+  "server": { "errorPath": "old-webview.html" },
+  "android": { "minWebViewVersion": 126 }
+}

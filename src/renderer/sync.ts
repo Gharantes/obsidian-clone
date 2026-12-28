@@ -32,7 +32,8 @@ function follow(el: HTMLElement, cb: (s: SyncStatus) => void): void {
 
 // The Settings page. Connecting takes effect at once, not with the dialog's Save.
 export function syncPage(s: Settings): Node[] {
-  const { sync } = window.api
+  const { api } = window
+  const { sync } = api
   const el = h('div', { class: 'sync-page' })
   const field = (name: string, input: HTMLElement) => h('label', { class: 'field' }, h('span', { textContent: name }), input)
 
@@ -107,7 +108,7 @@ export function syncPage(s: Settings): Node[] {
   })
   const connected = () => {
     loadDevices()
-    return [h('div', { class: 'row-input' }, status, now), h('p', { class: 'hint', textContent: 'Snippets always sync, but only books marked with ⟳ do. To mark one, right-click it in the library and choose Sync this book.' }), h('h3', { textContent: 'Devices' }), list, h('div', {}, add), added, failed]
+    return [h('div', { class: 'row-input' }, status, now), h('p', { class: 'hint', textContent: `Snippets always sync, but only books marked with ⟳ do. To mark one, ${api.phone ? 'hold' : 'right-click'} it in the library and choose Sync this book.` }), h('h3', { textContent: 'Devices' }), list, h('div', {}, add), added, failed]
   }
 
   // The form comes back when the service no longer takes the key.

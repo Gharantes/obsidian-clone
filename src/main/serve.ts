@@ -15,9 +15,15 @@ export async function serveImage(db: Db, at: string, small: boolean, range: stri
   if (tile) return answer(tile, { 'content-type': images.kind(tile)?.mime ?? 'application/octet-stream' })
   const found = images.info(db, book, path)
   if (!found) return answer(null, {}, 404)
-  const headers = { 'content-type': found.mime, 'accept-ranges': 'bytes' }
-  if (!range) return answer(images.get(db, book, path), headers)
-  const part = images.parseRange(range, found.len)
-  if (!part) return answer(null, { ...headers, 'content-range': `bytes */${found.len}` }, 416)
-  return answer(images.readRange(db, book, path, ...part), { ...headers, 'content-range': `bytes ${part[0]}-${part[1]}/${found.len}` }, 206)
+  if (!range) return answer(images.get(db, book, path), { 'content-type': found.mime, 'accept-ranges': 'bytes' })
+  const { part, ...head } = askedPart(found, range)
+  return { ...head, body: part && images.readRange(db, book, path, ...part) }
+}
+
+// The part of an image or video that a Range header asks for (its first and last byte, or null when
+// it can't be served), and the rest of the answer.
+export function askedPart({ len, mime }: { len: number; mime: string }, range: string): Omit<Served, 'body'> & { part: [number, number] | null } {
+  const part = images.parseRange(range, len)
+  const headers = { 'content-type': mime, 'accept-ranges': 'bytes', 'content-range': `bytes ${part ? part.join('-') : '*'}/${len}` }
+  return { status: part ? 206 : 416, headers, part }
 }

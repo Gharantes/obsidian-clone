@@ -1,8 +1,12 @@
 import { holdable } from './hold.ts'
 import { buildPrompt, LIBRARY_SYSTEM, mentioned, outline, SYSTEM, type AiRequest, type Turn } from './prompt.ts'
 
-// From src/main/preload.cjs.
+// From src/main/preload.cjs, or src/phone/page.ts, which has all of these.
 declare const backend: {
+  // Set in the phone app.
+  phone?: boolean
+  // What images' addresses start with, when it isn't the desktop app's img: scheme.
+  images?: string
   invoke(command: string, args?: unknown): Promise<{ value: any } | { error: string }>
   on(event: string, cb: (payload: any) => void): () => void
 }
@@ -205,7 +209,7 @@ const images = {
   rename: (path: string, newName: string): Moved => invoke('image_rename', { path, newName }),
   // Asks where to save a copy; resolves to an error message, or null.
   save: (path: string): Promise<string | null> => invoke('image_save', { path }),
-  url: (book: string, path: string) => `img://localhost/${encodeURIComponent(`${book}/${path}`)}`,
+  url: (book: string, path: string) => `${backend.images ?? 'img://localhost/'}${encodeURIComponent(`${book}/${path}`)}`,
   // A copy about 400px on its short side, for covers and tiles; made the first time it's shown.
   thumb: (book: string, path: string) => `${images.url(book, path)}?thumb`
 }
@@ -246,6 +250,8 @@ const app = {
 }
 
 export const api = {
+  // The phone app: one window, touch, and nothing that runs on a computer.
+  phone: !!backend.phone,
   app,
   books,
   sections,

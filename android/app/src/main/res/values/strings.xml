@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Obsidian Clone</string>
+    <string name="title_activity_main">Obsidian Clone</string>
+    <string name="package_name">com.obsidianclone.app</string>
+    <string name="custom_url_scheme">com.obsidianclone.app</string>
+</resources>

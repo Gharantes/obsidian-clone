@@ -1,5 +1,5 @@
 import type { Entry } from './api.ts'
-import { showMenu, type MenuItem } from './ui.ts'
+import { choose, showMenu, type MenuItem } from './ui.ts'
 
 type Handlers = {
   open(path: string, newTab?: boolean): void
@@ -142,8 +142,17 @@ export function createExplorer(list: HTMLElement, h: Handlers, { files = window.
     if (isNote(e)) items.push({ label: 'Open in new tab', run: () => openNote(e.path, true) }, '-')
     if (menu) items.push(...menu(e))
     if (e.folder) items.push({ label: `New ${noun}`, run: () => create(false, e.path) }, { label: 'New folder', run: () => create(true, e.path) }, '-')
-    items.push({ label: 'Rename', run: () => startRename(e, row) }, { label: 'Delete', danger: true, run: () => remove(e) })
+    items.push({ label: 'Rename', run: () => startRename(e, row) })
+    if (window.api.phone) items.push({ label: 'Move to folder…', run: () => moveTo(e) })
+    items.push({ label: 'Delete', danger: true, run: () => remove(e) })
     return items
+  }
+
+  // The phone's way to do what dragging does.
+  async function moveTo(e: Entry) {
+    const folders = (entries: Entry[]): string[] => entries.flatMap((f) => (f.folder && f.path !== e.path ? [f.path, ...folders(f.children!)] : []))
+    const dest = await choose(`Move "${label(e)}" to`, ['', ...folders(tree)].filter((f) => f !== parentOf(e.path)).map((f) => [f || 'Top level', f]))
+    if (dest !== undefined) move(e.path, dest)
   }
 
   function startRename(e: Entry, row: HTMLElement) {

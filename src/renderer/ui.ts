@@ -112,6 +112,15 @@ export function ask(
   })
 }
 
+// Picks one of `options`, by their text; resolves to its value, or undefined when cancelled.
+export function choose<T>(title: string, options: [text: string, value: T][]): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    let chosen: T | undefined
+    const buttons = options.map(([textContent, value]) => h('button', { textContent, onclick: () => ((chosen = value), dlg.close()) }))
+    const dlg = modal(title, [h('div', { class: 'choices' }, ...buttons)], [h('button', { textContent: 'Cancel', onclick: () => dlg.close() })], () => resolve(chosen))
+  })
+}
+
 // "3 days ago"-style relative time.
 export function ago(ts: number): string {
   const s = (Date.now() - ts) / 1000

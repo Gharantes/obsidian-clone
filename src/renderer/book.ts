@@ -45,6 +45,17 @@ type EditorOpts = {
   details: DetailsOpts
 }
 
+// Embeds a picked image at the cursor, after any selected text rather than over it.
+async function insertImage(book: string, view: EditorView) {
+  const end = view.state.selection.main.to
+  const path = await pickImage(book, 'Insert image or video', null, true)
+  if (!path || !view.dom.isConnected) return
+  const at = Math.min(end, view.state.doc.length)
+  const embed = `![[${path}]]`
+  view.dispatch({ changes: { from: at, insert: embed }, selection: { anchor: at + embed.length } })
+  view.focus()
+}
+
 // Right-click in a note's text: Cut, Copy and Paste (it replaces the browser's own menu), and
 // Insert image…, which embeds a picked image by its path in the Assets (![[Maps/Map.png]]) where
 // the note was clicked. Not in a snippet (`images` says so), as other books don't have the image.
@@ -69,19 +80,7 @@ function textMenu(book: string, images: () => boolean) {
             ]
           : []),
         { label: 'Paste', run: () => navigator.clipboard.readText().then(insert, () => {}) },
-        ...(images() ? (['-', {
-          label: 'Insert image or video…',
-          async run() {
-            // Inserted after any selected text rather than over it.
-            const end = view.state.selection.main.to
-            const path = await pickImage(book, 'Insert image or video', null, true)
-            if (!path || !view.dom.isConnected) return
-            const at = Math.min(end, view.state.doc.length)
-            const embed = `![[${path}]]`
-            view.dispatch({ changes: { from: at, insert: embed }, selection: { anchor: at + embed.length } })
-            view.focus()
-          }
-        }] satisfies MenuItem[]) : [])
+        ...(images() ? (['-', { label: 'Insert image or video…', run: () => insertImage(book, view) }] satisfies MenuItem[]) : [])
       ])
       return true
     }
@@ -234,8 +233,8 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
     } else view.setState(EditorState.create({ doc, extensions }))
     if (tab) tab.state = tab.scroll = undefined
     view.dom.hidden = false
-    // Don't steal focus from the explorer's rename box when a new note opens.
-    if (path && !(document.activeElement instanceof HTMLInputElement)) view.focus()
+    // Don't steal focus from the explorer's rename box when a new note opens, nor open the phone's keyboard.
+    if (path && !api.phone && !(document.activeElement instanceof HTMLInputElement)) view.focus()
   }
 
   function activate(tab: Tab | null) {
@@ -335,6 +334,8 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
       return true
     },
     bar: bar.el,
+    // Does nothing without a book's note open.
+    insertImage: () => isBookNote(current) && insertImage(book, view),
     newTab: () => add(null),
     // Shows a blank tab: the nearest open one to the right of the active tab, else a new one.
     blank() {
@@ -391,6 +392,7 @@ const icons = {
   items: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>',
   tags: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.42l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42Z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>',
   extras: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7M14 17.5h7"/></svg>',
+  insertImage: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7M16 5h6M19 2v6"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/></svg>',
   folder: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>'
 }
 
@@ -478,6 +480,8 @@ function createRibbon(sidebar: HTMLElement, book: string, panels: Panel[], o: Ri
     extras,
     // Shows the panel, leaving it open if it already is.
     reveal: (id: string) => shown !== id && show(id),
+    // Collapses the sidebar.
+    hide: () => shown && show(null),
     // Called with the active tab's path whenever it changes: a page tab hides the sidebar and
     // lights its button; anything else brings the sidebar back.
     tab(path: string | null) {
@@ -541,8 +545,19 @@ export function showBook(root: HTMLElement, book: Book): void {
     openPage: (path) => editor.page(path),
     leavePage: () => editor.blank()
   })
-  ribbon.el.prepend(h('button', { class: 'icon', textContent: '←', title: 'Back to library', onclick: () => saveEdits().then(api.books.close) }))
+  ribbon.el.prepend(h('button', { class: 'icon back-to-library', textContent: '←', title: 'Back to library', onclick: () => saveEdits().then(api.books.close) }))
   root.replaceChildren(ribbon.el, nav, main)
+  if (api.phone) {
+    // The sidebar covers the note there, until one is picked or named.
+    const done = (ev: Event) => {
+      const row = (ev.target as HTMLElement).closest('.row')
+      if (row && !row.classList.contains('folder')) ribbon.hide()
+    }
+    nav.addEventListener('click', (ev) => (ev.target as HTMLElement).tagName !== 'INPUT' && done(ev))
+    nav.addEventListener('keydown', (ev) => ev.key === 'Enter' && done(ev))
+    nav.firstElementChild!.append(h('button', { class: 'icon back-to-note', textContent: '×', title: 'Close', onclick: () => ribbon.hide() }))
+    ribbon.el.append(h('button', { class: 'icon', innerHTML: icons.insertImage, title: 'Insert image or video', onclick: () => editor.insertImage() }))
+  }
   const editor = createEditor(main, pane, book.id, {
     openNote: (path, newTab) => explorer.open(path, newTab),
     selected(path) {
@@ -579,7 +594,7 @@ export function showBook(root: HTMLElement, book: Book): void {
     pane,
     h('div', { class: 'placeholder' },
       h('p', { textContent: 'No note is open' }),
-      h('p', { class: 'muted', textContent: 'Pick a note on the left. Ctrl+click or middle-click one to open it in a new tab.' }),
+      h('p', { class: 'muted', textContent: api.phone ? 'Pick one from the folder below. Hold it for more.' : 'Pick a note on the left. Ctrl+click or middle-click one to open it in a new tab.' }),
       h('div', { class: 'links' },
         h('button', { textContent: 'Create new note', onclick: () => explorer.create(false) }),
         h('button', { textContent: '✨ Ask AI', title: 'Create or change notes with AI (Ctrl+J)', onclick: () => editor.ai.show() }),

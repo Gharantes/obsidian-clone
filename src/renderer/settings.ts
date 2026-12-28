@@ -83,7 +83,8 @@ const apiOf = (ai: Settings['ai'], a: ApiInfo) =>
 
 const field = (label: string, ...control: (Node | string)[]) => h('label', { class: 'field' }, h('span', { textContent: label }), ...control)
 
-const AI_SOURCES = { 'claude-code': 'Claude Code', ...Object.fromEntries(APIS.map((a) => [a.id, a.name])) }
+// Claude Code is a program on the computer.
+const AI_SOURCES: Record<string, string> = { ...(!api.phone && { 'claude-code': 'Claude Code' }), ...Object.fromEntries(APIS.map((a) => [a.id, a.name])) }
 const IMAGE_SOURCES = { pollinations: 'Pollinations', cloudflare: 'Cloudflare', openai: 'OpenAI-compatible' }
 
 // `claude --model` aliases (each is the latest version) and `--effort` levels; '' is Claude Code's default.
@@ -106,7 +107,7 @@ function select(options: Record<string, string>, value: string, title = '') {
 // Sidebar pickers for where text is generated and its model (and, with Claude Code, effort).
 // Changes are saved to settings; they re-read settings on focus so the Settings dialog's changes show up.
 export function textPickers(): HTMLElement[] {
-  const source = select(AI_SOURCES, 'claude-code', 'Where text is generated')
+  const source = select(AI_SOURCES, Object.keys(AI_SOURCES)[0], 'Where text is generated')
   const model = select(CLAUDE_MODELS, '', MODEL_TITLE)
   const effort = select(EFFORTS, '', EFFORT_TITLE)
   const apiModel = h('select', { class: 'model', title: 'Model' })
@@ -333,12 +334,12 @@ export async function openSettings(): Promise<void> {
     }
   })
   let pending: string | null = null
-  const aboutPage = [version, h('div', { class: 'row-input' }, updateButton, updateResult)]
+  const aboutPage = [version, ...(api.phone ? [] : [h('div', { class: 'row-input' }, updateButton, updateResult)])]
 
   // A sidebar of pages; clicking one shows it in place of the others.
   const aiHint = 'Choose which provider and model to use in the AI sidebar.'
   const pages: [string, Node[], string?][] = [
-    ['AI Writing', [claude, ...apis.map((x) => x.el)], aiHint],
+    ['AI Writing', [...(api.phone ? [] : [claude]), ...apis.map((x) => x.el)], aiHint],
     ['AI Images', [pollinations, cloudflare, imageOpenai], aiHint],
     ['pixiv', pixivPage],
     ['Reddit', redditPage],

@@ -1,22 +1,14 @@
 import { randomBytes } from 'node:crypto'
-import { createWriteStream, existsSync, readdirSync, readFileSync } from 'node:fs'
-import { basename, extname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Readable } from 'node:stream'
-import { buffer } from 'node:stream/consumers'
-import { pipeline } from 'node:stream/promises'
-import { promisify } from 'node:util'
-import yauzl from 'yauzl'
-import yazl from 'yazl'
 import { exportChats, importChats, parseJson } from './chats.ts'
 import { rows, transaction, value, type Db } from './db.ts'
 import { baseName, checkName, joinRel, parentOf } from './files.ts'
 import * as images from './images.ts'
 
 // Cover settings file in exported zips; the import reads it back.
-const META = '.book.json'
+export const META = '.book.json'
 // The book's AI chats in exported zips.
-const CHATS = '.chats.json'
+export const CHATS = '.chats.json'
 // Folder that holds a book's images in exported zips.
 const ATTACHMENTS = 'attachments'
 
@@ -289,7 +281,7 @@ export function remove(db: Db, id: string) {
 }
 
 // A book's files, read from a folder or .zip. Paths are book-relative; folders have no text.
-class Imported {
+export class Imported {
   entries: { path: string; text: string | null }[] = []
   images: { path: string; data: Uint8Array }[] = []
   meta = ''
@@ -319,7 +311,7 @@ const attachmentsFolder = (dir: string) => (dir === ATTACHMENTS ? '' : dir.start
 // Images keep the folder they were in (see attachmentsFolder), and folders under attachments/
 // become image folders rather than notes' folders. Embeds that name an image without its folder
 // (as in Obsidian) are pointed at its path.
-function importBook(db: Db, title: string, from: Imported): string {
+export function importBook(db: Db, title: string, from: Imported): string {
   const meta = parseJson(from.meta)
   const text = (key: string): string | null => (typeof meta?.[key] === 'string' ? meta[key] : null)
   return transaction(db, () => {
@@ -350,76 +342,28 @@ function importBook(db: Db, title: string, from: Imported): string {
   })
 }
 
-// Copies a folder's notes into a new book named after the folder. Returns its id.
-export function importFolder(db: Db, dir: string): string {
-  const found = new Imported()
-  const walk = (rel: string) => {
-    for (const d of readdirSync(join(dir, rel), { withFileTypes: true })) {
-      const path = joinRel(rel, d.name)
-      if (d.name.startsWith('.')) continue
-      if (d.isDirectory()) {
-        found.entries.push({ path, text: null })
-        walk(path)
-      } else if (found.wants(path)) found.add(path, readFileSync(join(dir, path)))
-    }
-  }
-  walk('')
-  for (const name of [META, CHATS]) if (existsSync(join(dir, name))) found.add(name, readFileSync(join(dir, name)))
-  return importBook(db, basename(dir) || 'Imported', found)
-}
-
-// Same as importFolder for a .zip (e.g. one made by exportZip).
-export async function importZip(db: Db, file: string): Promise<string> {
-  const found = new Imported()
-  // Refuses paths that lead out of the archive.
-  const zip = await promisify<string, yauzl.Options, yauzl.ZipFile>(yauzl.open)(file, { lazyEntries: true })
-  const open = promisify<yauzl.Entry, Readable>(zip.openReadStream.bind(zip))
-  await new Promise<void>((resolve, reject) => {
-    zip.on('error', reject)
-    zip.on('end', resolve)
-    zip.on('entry', async (entry: yauzl.Entry) => {
-      try {
-        const path = entry.fileName.replace(/\/$/, '')
-        if (path !== entry.fileName) {
-          if (!path.split('/').some((p) => p.startsWith('.'))) found.entries.push({ path, text: null })
-        } else if (found.wants(path)) found.add(path, await buffer(await open(entry)))
-        zip.readEntry()
-      } catch (e) {
-        reject(e)
-      }
-    })
-    zip.readEntry()
-  }).finally(() => zip.close())
-  return importBook(db, basename(file, extname(file)), found)
-}
-
-// Writes a book as a .zip of its folders, .md notes and attachments/ images, plus its cover and
-// summary and tags in .book.json and its AI chats in .chats.json.
-export async function exportZip(db: Db, id: string, file: string) {
+// What an exported book's .zip holds: its folders (no `read`), .md notes and attachments/ images,
+// plus its cover, summary and tags in .book.json and its AI chats in .chats.json. Images are read
+// one at a time, so a book with big videos isn't in memory all at once.
+export type Exported = { path: string; read?: () => Uint8Array; image?: boolean }
+export function exportFiles(db: Db, id: string): Exported[] {
   const { color, cover, summary, tags } = get(db, id)
-  const entries = rows<{ path: string; text: string | null }>(db, 'SELECT path, text FROM entries WHERE book = ?1 ORDER BY path', id)
+  const text = (path: string, s: string): Exported => ({ path, read: () => new TextEncoder().encode(s) })
   const { folders, images: all } = images.list(db, id)
-
-  const zip = new yazl.ZipFile()
-  zip.addBuffer(Buffer.from(JSON.stringify({ color, cover, summary, tags })), META)
-  zip.addBuffer(Buffer.from(exportChats(db, id)), CHATS)
-  // Image folders as attachments/ subfolders, so empty ones are kept too.
-  for (const folder of folders) zip.addEmptyDirectory(`${ATTACHMENTS}/${folder}`)
-  // Read one at a time, so a book with big videos isn't in memory all at once.
-  for (const [name, folder] of all) {
-    const path = joinRel(folder, name)
-    zip.addReadStreamLazy(joinRel(ATTACHMENTS, path), { compress: false }, (done) => {
-      const data = images.get(db, id, path)
-      if (data) done(null, Readable.from([data]))
-      else done(new Error(`"${path}" was removed during the export`), null!)
-    })
-  }
-  for (const { path, text } of entries) {
-    if (text === null) zip.addEmptyDirectory(path)
-    else zip.addBuffer(Buffer.from(text), path)
-  }
-  zip.end()
-  // The output stream doesn't get the archive's own errors.
-  zip.on('error', (e) => (zip.outputStream as Readable).destroy(e as Error))
-  await pipeline(zip.outputStream, createWriteStream(file))
+  return [
+    text(META, JSON.stringify({ color, cover, summary, tags })),
+    text(CHATS, exportChats(db, id)),
+    // Image folders as attachments/ subfolders, so empty ones are kept too.
+    ...folders.map((folder) => ({ path: `${ATTACHMENTS}/${folder}` })),
+    ...all.map(([name, folder]): Exported => {
+      const path = joinRel(folder, name)
+      const read = () => {
+        const data = images.get(db, id, path)
+        if (!data) throw new Error(`"${path}" was removed during the export`)
+        return data
+      }
+      return { path: joinRel(ATTACHMENTS, path), read, image: true }
+    }),
+    ...rows<{ path: string; text: string | null }>(db, 'SELECT path, text FROM entries WHERE book = ?1 ORDER BY path', id).map((e) => (e.text === null ? { path: e.path } : text(e.path, e.text)))
+  ]
 }

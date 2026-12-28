@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import sharp from 'sharp'
+import { encodeWebp, makeThumb } from './codec.ts'
 import { value } from './db.ts'
 import { add, importImage, kind, moveFolder, remove, rename } from './images.ts'
-import { encodeWebp, makeThumb, THUMB_MIN_BYTES, thumb, toWebp } from './pictures.ts'
+import { THUMB_MIN_BYTES, thumb, toWebp } from './pictures.ts'
 import { bytes, PNG, testDb } from './testing.ts'
 
 // An image whose pixels' channels are worked out by `at`.

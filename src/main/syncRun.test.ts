@@ -5,7 +5,7 @@ import { Syncer } from './syncRun.ts'
 import { testDb } from './testing.ts'
 
 function syncer(address = 'http://service') {
-  const s = new Syncer({ dir: '', db: testDb(), connection: () => ({ address, key: 'k', device: 'A' }), isOpen: () => false, claimed: new Set(), released() {}, tellStatus() {} })
+  const s = new Syncer({ run: async () => null, dir: '', db: testDb(), connection: () => ({ address, key: 'k', device: 'A' }), isOpen: () => false, claimed: new Set(), released() {}, tellStatus() {} })
   // Passes end when told to.
   const passes: { only: string | null; end: (r: unknown) => void }[] = []
   s.work = (_, only) => new Promise((resolve) => passes.push({ only, end: resolve as (r: unknown) => void }))

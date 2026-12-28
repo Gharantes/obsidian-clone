@@ -4,7 +4,8 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { generate, parseClaudeLine, shimTarget, sseData } from './ai.ts'
+import { generate, sseData } from './ai.ts'
+import { parseClaudeLine, shimTarget } from './claude.ts'
 import { parseSettings } from './settings.ts'
 import { tempDir } from './testing.ts'
 
@@ -47,7 +48,7 @@ test('streams from an OpenAI-compatible server until stopped', async (t) => {
     const { ai } = parseSettings({ ai: { provider: 'x', apis: { x: { baseUrl, model, apiKey: 'k' } } } })
     const stop = new AbortController()
     let got = ''
-    await generate(ai, '', '', { prompt: 'p', system: 's', signal: stop.signal, onText: (s) => (got += s) === 'Hello' && stop.abort() })
+    await generate(ai, { prompt: 'p', system: 's', signal: stop.signal, onText: (s) => (got += s) === 'Hello' && stop.abort() }, async () => {})
     return got
   }
   assert.equal(await ask('m'), 'Hello')

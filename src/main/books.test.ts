@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { exportZip, importFolder, importZip } from './archive.ts'
 import * as books from './books.ts'
 import * as chats from './chats.ts'
 import { rows, value } from './db.ts'
@@ -131,7 +132,7 @@ test('import and export', async (t) => {
   writeFileSync(join(dir, 'Intro.md'), '![[Map.png]]')
   writeFileSync(join(dir, 'Broken.md'), bytes('\xff\xfe'))
 
-  const id = books.importFolder(db, dir)
+  const id = importFolder(db, dir)
   const book = books.get(db, id)
   assert.deepEqual([book.title, book.color, book.notes, book.summary], ['Old Book', '#123456', 3, 'Old tale.'], 'skips other files, dot-files and what is not text')
   const tags = [{ name: 'Magic', color: books.COVERS[0] }, { name: 'War', color: '#0090ff' }]
@@ -142,8 +143,8 @@ test('import and export', async (t) => {
   images.createFolder(db, id, 'Part 1', 'Empty')
 
   const zip = `${dir}.zip`
-  await books.exportZip(db, id, zip)
-  const copy = await books.importZip(db, zip)
+  await exportZip(db, id, zip)
+  const copy = await importZip(db, zip)
   assert.deepEqual(files.listTree(db, copy), files.listTree(db, id), 'round-trips the tree')
   assert.equal(files.read(db, copy, 'Part 1/Scenes/Scene.md'), 'Part 1/Scenes/Scene.md')
   assert.equal(files.read(db, id, 'Intro.md'), '![[Part 1/Map.png]]', 'Obsidian-style embeds get the folder')
@@ -162,10 +163,10 @@ test('chats are exported', async (t) => {
   chats.save(db, null, 'free', null, 'Ideas', turns)
   chats.save(db, 'b', 'odd', null, 'Odd', [{ role: 'robot' }])
   const zip = join(tempDir(t), 'Book.zip')
-  await books.exportZip(db, 'b', zip)
+  await exportZip(db, 'b', zip)
   const was = chats.list(db, 'b').find((c) => c.id === 'c')!
   for (let i = 0; i < 2; i++) {
-    const got = chats.list(db, await books.importZip(db, zip))
+    const got = chats.list(db, await importZip(db, zip))
     assert.equal(got.length, 1, "only the book's readable chats")
     assert.deepEqual([got[0].title, got[0].ts, got[0].note], [was.title, was.ts, was.note])
     assert.notEqual(got[0].id, was.id)
@@ -179,7 +180,7 @@ test('damaged chats are skipped', (t) => {
   const dir = tempDir(t)
   const chatsIn = (json: string) => {
     writeFileSync(join(dir, '.chats.json'), json)
-    return chats.list(db, books.importFolder(db, dir)).length
+    return chats.list(db, importFolder(db, dir)).length
   }
   assert.equal(chatsIn('not json'), 0)
   const good = { title: 'Good', ts: 1, note: null, turns: [{ role: 'user', text: 'hi' }] }
@@ -190,6 +191,6 @@ test('a zip that is not one leaves no book', async (t) => {
   const db = testDb()
   const file = join(tempDir(t), 'x.zip')
   writeFileSync(file, 'hello')
-  await assert.rejects(books.importZip(db, file))
+  await assert.rejects(importZip(db, file))
   assert.equal(books.list(db).length, 1)
 })

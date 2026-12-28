@@ -5,19 +5,15 @@ import { hostname } from 'node:os'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Settings } from '../renderer/api.ts'
-import * as ai from './ai.ts'
+import * as archive from './archive.ts'
 import * as books from './books.ts'
-import * as chats from './chats.ts'
+import { claudeCode, findClaude } from './claude.ts'
+import { failure, sharedCommands, type Command } from './commands.ts'
 import { message, type Db } from './db.ts'
-import * as files from './files.ts'
-import * as imageApi from './imageApi.ts'
-import * as images from './images.ts'
-import { thumb, toWebp } from './pictures.ts'
-import * as pixiv from './pixiv.ts'
-import * as reddit from './reddit.ts'
-import { loadSettings, maskSecrets, saveSettings, unmaskSecrets } from './settings.ts'
-import { Http } from './syncRemote.ts'
+import { loadSettings, saveSettings } from './settings.ts'
+import { serveImage } from './serve.ts'
 import { CLAIMED, Syncer } from './syncRun.ts'
+import { runInThread } from './syncThread.ts'
 
 // OBSIDIAN_CLONE_DIR keeps development and tests away from the real library.
 const dir = process.env.OBSIDIAN_CLONE_DIR || join(app.getPath('appData'), 'obsidian-clone')
@@ -38,8 +34,6 @@ const windows = new Map<BrowserWindow, string | null>()
 const saving = new WeakSet<WebContents>()
 // Books being replaced by a sync, which can't be opened or deleted meanwhile.
 const claimed = new Set<string>()
-// Generations that can be cancelled, by id.
-const jobs = new Map<string, AbortController>()
 let quitting = false
 // Quitting to install an update.
 let updating = false
@@ -57,12 +51,6 @@ const emitAll = (event: string, payload: unknown) => windows.forEach((_, win) =>
 // --- Windows ---
 
 const windowWith = (book: string) => [...windows].find(([, b]) => b === book)?.[0]
-
-function bookOf(win: BrowserWindow): string {
-  const book = windows.get(win)
-  if (!book) throw new Error('Window has no book')
-  return book
-}
 
 // Points a window at a book (or back at the library).
 function attach(win: BrowserWindow, book: string | null) {
@@ -127,24 +115,7 @@ function openBook(win: BrowserWindow, id: string, newWindow = false) {
 
 // --- Commands ---
 
-// Resolves to an error message or null, for commands whose failures are shown to the user.
-async function failure(f: () => unknown): Promise<string | null> {
-  try {
-    await f()
-    return null
-  } catch (e) {
-    return message(e)
-  }
-}
-
-// Resolves to { path } or { error }.
-async function moved(f: () => string | Promise<string>) {
-  try {
-    return { path: await f() }
-  } catch (e) {
-    return { error: message(e) }
-  }
-}
+let commands: Record<string, Command<BrowserWindow>> = {}
 
 // Asks for files or a folder to open; empty when cancelled.
 const pick = async (win: BrowserWindow, properties: ('openFile' | 'openDirectory' | 'multiSelections')[], filters?: FileFilter[]) => (await dialog.showOpenDialog(win, { properties, filters })).filePaths
@@ -155,227 +126,21 @@ async function saveAs(win: BrowserWindow, defaultPath: string, filter: FileFilte
   if (filePath) await save(filePath)
 }
 
-type InNotes = { snippets: boolean }
-
-// The book a notes command is about: the window's, or the snippets, which can be open in several windows.
-const notesOf = (win: BrowserWindow, { snippets }: InNotes) => (snippets ? books.SNIPPETS : bookOf(win))
-
-// Runs a change to the notes; every window is told when it's the snippets that changed.
-function changeNotes<T>(win: BrowserWindow, args: InNotes, change: (book: string) => T): T {
-  if (args.snippets) books.ensureSnippets(db)
-  try {
-    return change(notesOf(win, args))
-  } finally {
-    // With the window that did it.
-    if (args.snippets) emitAll('snippets-changed', win.id)
-  }
-}
-
-// Runs a generation that ai_cancel can stop.
-async function cancellable<T>(id: string, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const job = new AbortController()
-  jobs.set(id, job)
-  try {
-    return await run(job.signal)
-  } finally {
-    jobs.delete(id)
-  }
-}
-
-// Adds a download's images to the window's book.
-async function importDownload(win: BrowserWindow, folder: string, { id, images: got, failed }: pixiv.Download) {
-  const error = failed.join('\n') || null
-  if (!got.length) throw new Error(error ?? 'Nothing was downloaded')
-  const converted = await Promise.all(got.map(toWebp))
-  return { paths: images.importInto(db, bookOf(win), folder, id, converted), error }
-}
-
-const publicSettings = () => {
-  const s = maskSecrets(settings)
-  s.sync.device ||= hostname() || 'Computer'
-  return s
-}
-
-const service = () => new Http(settings.sync.address, settings.sync.key)
-
-// What the renderer's api.ts calls, by name. Each gets the window that called and its arguments.
-type Command = (win: BrowserWindow, args: any) => unknown
-const commands: Record<string, Command> = {
+// The commands only this app has; the rest are shared with the phone's (commands.ts).
+const ownCommands: Record<string, Command<BrowserWindow>> = {
   // Closes the window once its page has saved its edits.
   window_close: (win) => win.destroy(),
   window_saves: (win) => void saving.add(win.webContents),
-  window_id: (win) => win.id,
 
-  // --- Books (library page) ---
-  book_list: () => books.list(db),
-  book_covers: () => books.COVERS,
-  book_create: (win, { title, color }) => failure(() => openBook(win, books.create(db, title, color))),
-  book_open: (win, { id, newWindow }) => failure(() => openBook(win, id, newWindow)),
   // Copies a folder (or a .zip with `zip`) into a new book and opens it.
   book_import: (win, { zip }) =>
     failure(async () => {
       const [path] = await (zip ? pick(win, ['openFile'], [{ name: 'Zip', extensions: ['zip'] }]) : pick(win, ['openDirectory']))
-      if (path) openBook(win, zip ? await books.importZip(db, path) : books.importFolder(db, path))
+      if (path) openBook(win, zip ? await archive.importZip(db, path) : archive.importFolder(db, path))
     }),
   // Saves a book as a .zip of folders and Markdown notes.
-  book_export: (win, { id }) => failure(() => saveAs(win, `${books.title(db, id)}.zip`, { name: 'Zip', extensions: ['zip'] }, (file) => books.exportZip(db, id, file))),
-  book_close(win) {
-    attach(win, null)
-    win.webContents.reload()
-    syncer.request()
-  },
-  // The window's book, or null for the library.
-  book_current: (win) => (windows.get(win) ? books.get(db, bookOf(win)) : null),
-  book_rename: (_, { id, title }) => failure(() => books.rename(db, id, title)),
-  book_color: (_, { id, color }) => books.setColor(db, id, color),
-  book_summary: (_, { id, summary }) => books.setSummary(db, id, summary),
-  book_tags: (_, { id, tags }) => books.setTags(db, id, tags),
-  book_cover: (_, { id, name }) => books.setCover(db, id, name),
-  book_reorder: (_, { section, ids }) => books.reorder(db, section, ids),
-  book_remove: (_, { id }) =>
-    failure(() => {
-      if (windowWith(id)) throw new Error('Close the book first')
-      if (claimed.has(id)) throw new Error(CLAIMED)
-      books.remove(db, id)
-    }),
-  // Marks a book for syncing, or makes it local-only, on every device.
-  book_synced: (_, { id, on }) =>
-    failure(() => {
-      if (claimed.has(id)) throw new Error(CLAIMED)
-      books.setSynced(db, id, on)
-      syncer.request()
-    }),
-  section_list: () => books.sections(db),
-  section_create: (_, { title }) => failure(() => books.createSection(db, title)),
-  section_rename: (_, { id, title }) => failure(() => books.renameSection(db, id, title)),
-  section_fold: (_, { id, folded }) => books.foldSection(db, id, folded),
-  section_reorder: (_, { ids }) => books.reorderSections(db, ids),
-  section_remove: (_, { id }) => books.removeSection(db, id),
-
-  // --- Notes and folders inside the window's book, or the snippets ---
-  fs_list: (win, args) => files.listTree(db, notesOf(win, args)),
-  fs_read: (win, args) => files.read(db, notesOf(win, args), args.path),
-  fs_write: (win, args) => changeNotes(win, args, (book) => files.write(db, book, args.path, args.text)),
-  fs_rename: (win, args) => moved(() => changeNotes(win, args, (book) => files.renameEntry(db, book, args.path, args.name))),
-  fs_move: (win, args) => moved(() => changeNotes(win, args, (book) => files.moveEntry(db, book, args.path, args.dest))),
-  fs_remove: (win, args) => changeNotes(win, args, (book) => files.remove(db, book, args.path)),
-  fs_create_note: (win, args) => moved(() => changeNotes(win, args, (book) => files.createNote(db, book, args.path, args.text))),
-  fs_create: (win, args) => changeNotes(win, args, (book) => files.createEntry(db, book, args.parent, args.folder)),
-
-  // --- Chats ---
-  // The window's book's chats; every chat in the library.
-  chat_list: (win) => chats.list(db, windows.get(win) ?? null),
-  chat_get: (_, { id }) => chats.get(db, id),
-  // A new chat belongs to the window's book, or to none in the library.
-  chat_save: (win, { id, title, turns, note }) => chats.save(db, windows.get(win) ?? null, id, note, title, turns),
-  chat_remove: (_, { id }) => chats.remove(db, id),
-
-  // --- Settings ---
-  settings_get: publicSettings,
-  settings_set(_, { s }) {
-    settings = unmaskSecrets(s, settings)
-    saveSettings(settingsFile, settings)
-    return publicSettings()
-  },
-
-  // --- AI ---
-  // Streams generated text to the calling window as ai-chunk events; resolves to an error message or null.
-  ai_generate: (win, { id, prompt, system }) =>
-    failure(() => cancellable(id, (signal) => ai.generate(settings.ai, home, workdir, { prompt, system, signal, onText: (text) => emit(win, 'ai-chunk', [id, text]) }))),
-  ai_cancel: (_, { id }) => jobs.get(id)?.abort(),
-  ai_detect_claude: () => ai.findClaude('', home),
-  // The models a provider's saved server offers; empty when it can't be reached.
-  ai_models(_, { provider }) {
-    const cfg = settings.ai.apis[provider]
-    return cfg?.baseUrl ? ai.listModels(cfg).catch(() => []) : []
-  },
-  // Sends a tiny prompt to a provider (the selected one by default) with the saved settings.
-  async ai_test(_, { system, provider }) {
-    let text = ''
-    const what = { prompt: 'Reply with exactly: Hello from your AI provider!', system, signal: new AbortController().signal, onText: (t: string) => void (text += t) }
-    const error = await failure(() => ai.generate({ ...settings.ai, ...(provider && { provider }) }, home, workdir, what))
-    return error === null ? { text } : { error }
-  },
-
-  // --- The window's book's images and their folders ---
-  image_list: (win) => images.list(db, bookOf(win)),
-  // Every book's images, for the library's Assets page.
-  image_list_all: () => images.listAll(db),
-  // Copies image files the user picks (and video files, with `videos`) into a folder; `error` lists the files that weren't added.
-  async image_import(win, { folder, videos }) {
-    const picked = await pick(win, ['openFile', 'multiSelections'], [videos ? { name: 'Images and videos', extensions: images.EXTS } : { name: 'Images', extensions: images.IMAGE_EXTS }])
-    const paths: string[] = []
-    const errors: string[] = []
-    for (const file of picked) {
-      try {
-        const { name, data } = await toWebp({ name: basename(file), data: readFileSync(file) })
-        paths.push(images.importImage(db, bookOf(win), folder, name, data))
-      } catch (e) {
-        errors.push(message(e))
-      }
-    }
-    return { paths, error: errors.join('\n') || null }
-  },
-  // Adds one file dropped from the system (Explorer, the desktop) into a folder. Resolves to its path.
-  async image_drop(win, { folder, name, data }) {
-    const file = await toWebp({ name, data })
-    return images.importImage(db, bookOf(win), folder, file.name, file.data)
-  },
-  image_import_pixiv: async (win, { folder, link }) => importDownload(win, folder, await pixiv.download(link, settings.pixiv.session)),
-  image_import_reddit: async (win, { folder, link }) => importDownload(win, folder, await reddit.download(link, settings.reddit.session)),
-  image_remove: (win, { path }) => failure(() => images.remove(db, bookOf(win), path)),
-  image_move: (win, { path, folder }) => moved(() => images.moveTo(db, bookOf(win), path, folder)),
-  image_folder_create: (win, { parent, name }) => moved(() => images.createFolder(db, bookOf(win), parent, name)),
-  // Renames and/or moves an image folder to `parent`/`name`.
-  image_folder_move: (win, { path, parent, name }) => moved(() => images.moveFolder(db, bookOf(win), path, parent, name)),
-  image_folder_remove: (win, { path }) => images.removeFolder(db, bookOf(win), path),
-  image_rename: (win, { path, newName }) => moved(() => images.rename(db, bookOf(win), path, newName)),
-  // Saves a copy of an image where the user picks.
-  image_save: (win, { path }) =>
-    failure(() => {
-      const data = images.get(db, bookOf(win), path)
-      if (!data) throw new Error(`"${path}" no longer exists`)
-      const name = files.baseName(path)
-      return saveAs(win, name, { name: images.isVideoName(name) ? 'Video' : 'Image', extensions: [images.splitExt(name).ext] }, (file) => writeFileSync(file, data))
-    }),
-  // Generates an image into the top level of a book's images (the window's book by default).
-  // Cancelled with ai_cancel, like text.
-  image_generate: (win, { id, prompt, width, height, book = windows.get(win) }) =>
-    moved(async () => {
-      if (!book) throw new Error('Window has no book')
-      const data = await cancellable(id, (signal) => imageApi.generate(settings.image, prompt, width, height, signal))
-      const file = await toWebp({ name: `AI image ${Date.now()}.${images.kind(data)!.ext}`, data })
-      images.add(db, book, '', file.name, file.data)
-      return file.name
-    }),
-
-  // --- Syncing ---
-  sync_status: () => syncer.getStatus(),
-  sync_now: () => void syncer.request(),
-  // Connects to a service once it accepts the key.
-  sync_connect: (_, { address, key, device }) =>
-    failure(async () => {
-      const to = { address: address.trim().replace(/\/+$/, ''), key: key.trim(), device: device.trim() }
-      // The name goes into the titles of copies.
-      files.checkName(to.device)
-      if (to.device.length > 40) throw new Error('Use a device name of up to 40 characters')
-      await new Http(to.address, to.key).nameDevice(to.device)
-      settings.sync = to
-      saveSettings(settingsFile, settings)
-      syncer.update({ connected: true, done: 0, total: 0, lastSynced: null, error: null, waiting: [] })
-      syncer.request()
-    }),
-  sync_devices: () => service().devices(),
-  // Lets another device in; resolves to what to paste there.
-  sync_add_device: async () => ({ address: settings.sync.address, key: await service().addDevice() }),
-  sync_remove_device: (_, { id }) => failure(() => service().removeDevice(id)),
-  // Brings the window's book up to date though it's open, then reloads the window. The window saves
-  // its edits first, and lets nothing be typed meanwhile.
-  sync_update_book: (win) =>
-    failure(async () => {
-      await syncer.updateBook(bookOf(win))
-      if (!win.isDestroyed()) win.webContents.reload()
-    }),
+  book_export: (win, { id }) => failure(() => saveAs(win, `${books.title(db, id)}.zip`, { name: 'Zip', extensions: ['zip'] }, (file) => archive.exportZip(db, id, file))),
+  ai_detect_claude: () => findClaude('', home),
 
   // --- Updates of the app ---
   app_version: () => app.getVersion(),
@@ -412,25 +177,11 @@ ipcMain.handle('invoke', async (ev, command: string, args) => {
 
 // --- What the windows load ---
 
-// The response to an image or video request (see api.images in the renderer), at
-// img://localhost/<book id>%2F<path>: the thumbnail with ?thumb, else the whole file, or the part a
-// Range header asks for (videos stream that way).
+// Images and videos, at img://localhost/<book id>%2F<path>; ?thumb asks for the thumbnail.
 async function imageResponse(request: Request): Promise<Response> {
   const url = new URL(request.url)
-  const at = decodeURIComponent(url.pathname.slice(1))
-  const slash = at.indexOf('/')
-  const [book, path] = [at.slice(0, slash), at.slice(slash + 1)]
-  const respond = (data: Uint8Array | null, headers: Record<string, string>, status = 200) => new Response(data as Uint8Array<ArrayBuffer> | null, { status, headers })
-  const small = url.search === '?thumb' ? await thumb(db, book, path) : null
-  if (small) return respond(small, { 'content-type': images.kind(small)?.mime ?? 'application/octet-stream' })
-  const found = images.info(db, book, path)
-  if (!found) return respond(null, {}, 404)
-  const headers = { 'content-type': found.mime, 'accept-ranges': 'bytes' }
-  const asked = request.headers.get('range')
-  if (!asked) return respond(images.get(db, book, path), headers)
-  const range = images.parseRange(asked, found.len)
-  if (!range) return respond(null, { ...headers, 'content-range': `bytes */${found.len}` }, 416)
-  return respond(images.readRange(db, book, path, ...range), { ...headers, 'content-range': `bytes ${range[0]}-${range[1]}/${found.len}` }, 206)
+  const { status, headers, body } = await serveImage(db, decodeURIComponent(url.pathname.slice(1)), url.search === '?thumb', request.headers.get('range'))
+  return new Response(body as Uint8Array<ArrayBuffer> | null, { status, headers })
 }
 
 const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' img: data:; media-src 'self' img:"
@@ -450,6 +201,7 @@ function start() {
   db = books.openDb(join(dir, 'library.db'))
   settings = loadSettings(settingsFile)
   syncer = new Syncer({
+    run: runInThread,
     dir,
     db,
     claimed,
@@ -459,6 +211,31 @@ function start() {
     released: (book) => book === books.SNIPPETS && emitAll('snippets-changed', null),
     tellStatus: (status) => emitAll('sync-status', status)
   })
+  commands = {
+    ...sharedCommands<BrowserWindow>({
+      db,
+      syncer,
+      claimed,
+      settings: () => settings,
+      saveSettings: (s) => saveSettings(settingsFile, (settings = s)),
+      deviceName: () => hostname() || 'Computer',
+      id: (win) => win.id,
+      book: (win) => windows.get(win) ?? null,
+      isOpen: (book) => !!windowWith(book),
+      openBook,
+      closeBook(win) {
+        attach(win, null)
+        win.webContents.reload()
+      },
+      reload: (win) => void (win.isDestroyed() || win.webContents.reload()),
+      emit,
+      emitAll,
+      pickFiles: async (win, filter) => (await pick(win, ['openFile', 'multiSelections'], [filter])).map((file) => ({ name: basename(file), read: () => readFileSync(file) })),
+      saveFile: (win, name, filter, data) => saveAs(win, name, filter, (file) => writeFileSync(file, data)),
+      claudeCode: (ai, what) => claudeCode(ai, home, workdir, what)
+    }),
+    ...ownCommands
+  }
   updater.autoUpdater.autoDownload = false
   updater.autoUpdater.autoInstallOnAppQuit = false
   // The app has shortcuts of its own for what the default menu has (Ctrl+W closes a tab). On macOS, copy and paste need the menu.

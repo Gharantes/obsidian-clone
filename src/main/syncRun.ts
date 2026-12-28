@@ -1,14 +1,11 @@
 // When the library syncs (see sync.ts for how): as the app starts, when a book is closed, on
-// request, and as the app quits. Passes run one at a time, each in a worker (syncWorker.ts) with its
-// own database connection.
+// request, and as the app quits. Passes run one at a time, where the app has them run.
 
 import { join } from 'node:path'
-import { Worker } from 'node:worker_threads'
 import type { SyncStatus } from '../renderer/api.ts'
 import { PART } from './bookDoc.ts'
 import { message, type Db } from './db.ts'
-import { state, type Mode, type Report } from './sync.ts'
-import type { FromWorker, Job } from './syncWorker.ts'
+import { state, type Mode, type Options, type Report } from './sync.ts'
 
 // How long quitting may take to send what's left.
 const QUIT_LIMIT = 120_000
@@ -20,8 +17,21 @@ export const CLAIMED = 'This book is being updated. Try again in a moment.'
 const QUITTING = 0
 const UPDATING = 1
 
+// A pass to run. `stop` holds a flag for each reason to stop, and `heeds` which of them stop it.
+export type Job = Omit<Options, 'db' | 'remote' | 'host'> & { file: string; key: string; stop: Int32Array; heeds: number[] }
+
+// What a running pass asks and tells.
+export type Watch = {
+  // Whether the book may be replaced; it's then kept from being opened until it's released.
+  claim(book: string): boolean
+  release(book: string): void
+  progress(done: number, total: number): void
+}
+
 // What syncing needs from the app.
 export interface App {
+  // Runs a pass; resolves to null when it was stopped before the end.
+  run(job: Job, watch: Watch): Promise<Report | null>
   dir: string
   db: Db
   // The service's address is empty when not connected.
@@ -72,8 +82,6 @@ export class Syncer {
     const heeds = mode === 'send' ? [] : only === null ? [QUITTING, UPDATING] : [QUITTING]
     if (!address || heeds.some((i) => stop[i])) return null
     const job: Job = { file: join(app.dir, 'library.db'), cache: join(app.dir, 'sync-cache'), address, key, device, mode, only, part: PART, stop, heeds }
-    // Built beside this file; see vite.main.config.ts.
-    const worker = new Worker(join(import.meta.dirname, 'syncWorker.js'), { workerData: job })
     const claims = new Set<string>()
     const release = (book: string) => {
       if (!claims.delete(book)) return
@@ -81,24 +89,20 @@ export class Syncer {
       app.released(book)
     }
     try {
-      return await new Promise((resolve, reject) => {
-        worker.on('error', reject)
-        worker.on('exit', () => reject(new Error('Syncing stopped unexpectedly. It will be tried again next time.')))
-        worker.on('message', (m: FromWorker) => {
-          if ('claim' in m) {
-            // A book that's open may be replaced when its window asked for it.
-            const granted = m.claim === only || !app.isOpen(m.claim)
-            if (granted) {
-              claims.add(m.claim)
-              app.claimed.add(m.claim)
-            }
-            worker.postMessage(granted)
-          } else if ('release' in m) release(m.release)
-          else if ('progress' in m) {
-            if (mode === 'full' && only === null) this.update({ done: m.progress[0], total: m.progress[1] })
-          } else if ('error' in m) reject(new Error(m.error))
-          else resolve(m.result)
-        })
+      return await app.run(job, {
+        claim(book) {
+          // A book that's open may be replaced when its window asked for it.
+          const granted = book === only || !app.isOpen(book)
+          if (granted) {
+            claims.add(book)
+            app.claimed.add(book)
+          }
+          return granted
+        },
+        release,
+        progress: (done, total) => {
+          if (mode === 'full' && only === null) this.update({ done, total })
+        }
       })
     } finally {
       claims.forEach(release)

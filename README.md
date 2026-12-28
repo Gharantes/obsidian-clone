@@ -49,6 +49,36 @@ The books you choose can stay the same on all your computers, through a small se
 - Deleting a book deletes it on the other computers and your Cloudflare storage too, unless it was changed there.
 - Books copied to another computer as a .zip count as different books, so they'll appear twice.
 
+## Android
+
+The phone app keeps its own library and works with your computers off. It's the same UI and backend as the desktop app, wrapped by
+[Capacitor](https://capacitorjs.com). It isn't in the releases, so build it yourself.
+
+You need JDK 21, the Android SDK with platform 37 (Android Studio installs it), and `ANDROID_HOME` set to the SDK's folder.
+On Windows, use `gradlew.bat` instead of `./gradlew`.
+
+```sh
+npm install
+npm run build:phone                  # the page and backend, copied into android/
+cd android && ./gradlew assembleDebug
+```
+
+To install it, turn on **USB debugging** on the phone, plug it in, and run this in `android/`. It also updates an installed
+copy, and keeps its books when both were built on the same computer:
+
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+To get your books on it, mark them with *Sync this book* on the computer, then use **Settings → Sync → Add a device** there and type the address and key
+on the phone. Without sync, import a `.zip` of a book.
+
+- Needs Android 8 or newer, and Android System WebView 126 or newer (update it in the Play Store).
+- Hold an item for its menu, which has *Move* items in place of dragging.
+- Books you don't sync exist only on the phone, and uninstalling the app deletes them: it's left out of Google's backup.
+- There's no Claude Code (use one of the APIs), importing of folders, opening a book in a second window, or in-app updates.
+- Big videos use a lot of memory.
+
 ## Develop
 
 Built with [Electron](https://www.electronjs.org): the UI is in `src/renderer`, the backend in `src/main`. Needs Node 24 or newer.
@@ -58,6 +88,7 @@ npm install
 npm run dev        # run the app; it restarts when the backend changes
 npm run build      # an installer for this system, in release/
 npm test
+npm run test:phone # the backend tests, on what the phone app runs on
 npm run typecheck
 ```
 

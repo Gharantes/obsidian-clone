@@ -10,8 +10,8 @@ Cost = my guess of token use: S (small), M (medium), L (large).
 - [x] 1. Commit the latest fixes: save crash, picture picking, app icon, a range-serving test (S)
 - [x] 2. Open the desktop app once with a temporary library: its backend was reorganized and I haven't launched it since (S)
 - [x] 3. Run all checks one last time: `npm test`, `npm run test:phone`, `npm run typecheck` (S)
-- [ ] 4. Write in the README how to build and install the phone app, and its limits (S)
-- [ ] 5. Close what I left running: Gradle, if it still is (S)
+- [x] 4. Write in the README how to build and install the phone app, and its limits (S)
+- [x] 5. Close what I left running: adb closed. The Gradle still running belongs to another project (S)
 
 ### Optional checks
 

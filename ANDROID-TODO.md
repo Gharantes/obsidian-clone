@@ -11,7 +11,7 @@ Cost = my guess of token use: S (small), M (medium), L (large).
 - [ ] 2. Open the desktop app once with a temporary library: its backend was reorganized and I haven't launched it since (S)
 - [ ] 3. Run all checks one last time: `npm test`, `npm run test:phone`, `npm run typecheck` (S)
 - [ ] 4. Write in the README how to build and install the phone app, and its limits (S)
-- [ ] 5. Close what I left running: emulator, two local test servers, Gradle (S)
+- [ ] 5. Close what I left running: Gradle, if it still is (S)
 
 ### Optional checks
 
@@ -23,7 +23,7 @@ Cost = my guess of token use: S (small), M (medium), L (large).
 ### Optional extras
 
 - [ ] 10. Release build: smaller app, needs a signing key made by you (M)
-- [ ] 11. Find why picking a photo failed once ("file could not be read"). I added a safeguard, but never reproduced it (L)
+- [x] 11. Photo picking that failed once: found and reproduced. When memory runs low, Android forgets a picked photo's time, and the 2024 web view then refuses to read it. The copy made at picking avoids it
 - [ ] 12. Run the phone tests in CI (S)
 
 ## Your part

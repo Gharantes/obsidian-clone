@@ -63,12 +63,9 @@ npm run build:phone                  # the page and backend, copied into android
 cd android && ./gradlew assembleDebug
 ```
 
-To install it, turn on **USB debugging** on the phone, plug it in, and run this in `android/`. It also updates an installed
-copy, and keeps its books when both were built on the same computer:
-
-```sh
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+To install it, send `android/app/build/outputs/apk/debug/app-debug.apk` to the phone (Google Drive, or a USB cable in file transfer mode) and open it
+there. When Android blocks it, allow installing from that source. Installing a newer one the same way updates the app, and keeps its
+books when both were built on the same computer.
 
 To get your books on it, mark them with *Sync this book* on the computer, then use **Settings → Sync → Add a device** there and type the address and key
 on the phone. Without sync, import a `.zip` of a book.

@@ -28,9 +28,8 @@ Cost = my guess of token use: S (small), M (medium), L (large).
 
 ## Your part
 
-- [ ] Turn on USB debugging on the phone and plug it in
-- [ ] Install it, from the repo folder:
-      `~/Android/Sdk/platform-tools/adb -d install -r android/app/build/outputs/apk/debug/app-debug.apk`
+- [ ] Send `~/Downloads/obsidian-clone.apk` to the phone (Google Drive, or a USB cable in file transfer mode)
+- [ ] Open it on the phone, and allow installing from that source when Android asks
 - [ ] On the computer: Settings → Sync → Add a device. Type the address and key on the phone
 - [ ] Try it with a book you have a copy of
 

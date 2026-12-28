@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The two pages of icons/icon.png. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M35.5,36.2h15a2.6,2.6 0,0 1,2.6 2.6v30.4a2.6,2.6 0,0 1,-2.6 2.6h-15a2.6,2.6 0,0 1,-2.6 -2.6v-30.4a2.6,2.6 0,0 1,2.6 -2.6z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M57.5,36.2h15a2.6,2.6 0,0 1,2.6 2.6v30.4a2.6,2.6 0,0 1,-2.6 2.6h-15a2.6,2.6 0,0 1,-2.6 -2.6v-30.4a2.6,2.6 0,0 1,2.6 -2.6z" />
+</vector>

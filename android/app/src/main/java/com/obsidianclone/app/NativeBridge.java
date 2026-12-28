@@ -4,11 +4,14 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
+import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
+import com.getcapacitor.Logger;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.FileNotFoundException;
@@ -45,7 +48,7 @@ public class NativeBridge extends Plugin {
     private final Map<Integer, OutputStream> files = new ConcurrentHashMap<>();
     private final Set<Integer> cancelled = ConcurrentHashMap.newKeySet();
     private ActivityResultLauncher<Intent> saveDialog;
-    // The save whose dialog is open.
+    // The save whose dialog is open; 0 when none is, or when Android closed the app meanwhile.
     private int saving;
     private JavaScriptReplyProxy page;
 
@@ -55,7 +58,10 @@ public class NativeBridge extends Plugin {
         CookieHandler.setDefault(null);
         saveDialog = bridge.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), (result) -> {
             Intent data = result.getData();
-            picked(saving, data == null ? null : data.getData());
+            Uri file = data == null ? null : data.getData();
+            if (saving != 0) picked(saving, file);
+            else if (file != null) forgotten(file);
+            saving = 0;
         });
         Uri local = Uri.parse(bridge.getLocalUrl());
         String origin = local.getScheme() + "://" + local.getAuthority();
@@ -182,6 +188,18 @@ public class NativeBridge extends Plugin {
                 answer(id, "ack", true);
             } catch (Exception e) {
                 answer(id, "error", describe(e));
+            }
+        });
+    }
+
+    // Removes the empty file made for a save that ended when Android closed the app.
+    private void forgotten(Uri file) {
+        Toast.makeText(getContext(), "Android closed the app to free memory, so the file wasn't saved. Try again.", Toast.LENGTH_LONG).show();
+        threads.execute(() -> {
+            try {
+                DocumentsContract.deleteDocument(getContext().getContentResolver(), file);
+            } catch (Exception e) {
+                Logger.warn("NativeBridge", "The empty file couldn't be removed: " + describe(e));
             }
         });
     }

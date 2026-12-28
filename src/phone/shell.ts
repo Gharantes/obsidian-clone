@@ -43,7 +43,12 @@ window.phoneShell = {
 
 function pickFiles({ accept, multiple }: { accept: string; multiple: boolean }) {
   const input = Object.assign(document.createElement('input'), { type: 'file', accept, multiple })
-  input.onchange = () => post({ picked: [...input.files!] })
+  input.onchange = async () => {
+    const files = [...input.files!]
+    // Pictures are copied at once: Android can stop giving them out later. A .zip can be huge.
+    if (accept !== 'application/zip') for (const [i, f] of files.entries()) files[i] = await f.arrayBuffer().then((data) => new File([data], f.name), () => f)
+    post({ picked: files })
+  }
   input.oncancel = () => post({ picked: [] })
   input.click()
 }

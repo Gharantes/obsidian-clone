@@ -192,10 +192,10 @@ export function sharedCommands<W>(host: Host<W>): Record<string, Command<W>> {
     ai_generate: (win, { id, prompt, system }) =>
       failure(() => cancellable(id, (signal) => ai.generate(host.settings().ai, { prompt, system, signal, onText: (text) => host.emit(win, 'ai-chunk', [id, text]) }, host.claudeCode))),
     ai_cancel: (_, { id }) => jobs.get(id)?.abort(),
-    // The models a provider's saved server offers; empty when it can't be reached.
-    ai_models(_, { provider }) {
-      const cfg = host.settings().ai.apis[provider]
-      return cfg?.baseUrl ? ai.listModels(cfg).catch(() => []) : []
+    // The models a provider's saved server (or the one at `baseUrl`) offers; empty when it can't be reached.
+    ai_models(_, { provider, baseUrl }) {
+      const cfg = host.settings().ai.apis[provider] ?? { baseUrl, model: '', apiKey: '' }
+      return cfg.baseUrl ? ai.listModels(cfg).catch(() => []) : []
     },
     // Sends a tiny prompt to a provider (the selected one by default) with the saved settings.
     async ai_test(_, { system, provider }) {

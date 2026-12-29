@@ -85,6 +85,20 @@ const field = (label: string, ...control: (Node | string)[]) => h('label', { cla
 
 // Claude Code is a program on the computer.
 const AI_SOURCES: Record<string, string> = { ...(!api.phone && { 'claude-code': 'Claude Code' }), ...Object.fromEntries(APIS.map((a) => [a.id, a.name])) }
+// Why a text provider can't be used, or ''.
+async function problem(ai: Settings['ai'], id: string): Promise<string> {
+  if (id === 'claude-code') return ai.claudePath || (await api.ai.detectClaude()) ? '' : 'not installed'
+  const a = APIS.find((a) => a.id === id)
+  if (!a) return ''
+  if (a.local) return (await api.ai.models(id, a.baseUrl)).length ? '' : 'no models found'
+  return apiOf(ai, a).apiKey ? '' : 'no API key'
+}
+// Whether the selected text provider can be used.
+export async function textReady(): Promise<boolean> {
+  const { ai } = await api.settings.get()
+  return !(await problem(ai, ai.provider))
+}
+
 const IMAGE_SOURCES = { pollinations: 'Pollinations', cloudflare: 'Cloudflare Workers AI', openai: 'OpenAI-compatible' }
 
 // `claude --model` aliases (each is the latest version) and `--effort` levels; '' is Claude Code's default.
@@ -106,7 +120,8 @@ function select(options: Record<string, string>, value: string, title = '') {
 
 // Sidebar pickers for where text is generated and its model (and, with Claude Code, effort).
 // Changes are saved to settings; they re-read settings on focus so the Settings dialog's changes show up.
-export function textPickers(): HTMLElement[] {
+// Providers that can't be used are disabled; `onReady` is told whether the selected one can.
+export function textPickers(onReady: (ready: boolean) => void): HTMLElement[] {
   const source = select(AI_SOURCES, Object.keys(AI_SOURCES)[0], 'Where text is generated')
   const model = select(CLAUDE_MODELS, '', MODEL_TITLE)
   const effort = select(EFFORTS, '', EFFORT_TITLE)
@@ -143,20 +158,35 @@ export function textPickers(): HTMLElement[] {
       }
     })
   }
+  const ready = () => onReady(!source.selectedOptions[0]?.disabled)
+  const check = (ai: Settings['ai']) => {
+    for (const o of source.options)
+      problem(ai, o.value).then((why) => {
+        const text = (AI_SOURCES[o.value] ?? o.value) + (why && ` — ${why}`)
+        if (o.textContent !== text) o.textContent = text
+        o.disabled = !!why
+        ready()
+      })
+  }
   const load = async () => {
     const s = await api.settings.get()
     setValue(source, s.ai.provider)
     setValue(model, s.ai.claudeModel)
     setValue(effort, s.ai.claudeEffort)
     sync(s)
+    check(s.ai)
   }
   const save = async (change: (ai: Settings['ai']) => Partial<Settings['ai']>) => {
     const s = await api.settings.get()
     return api.settings.set({ ...s, ai: { ...s.ai, ...change(s.ai) } })
   }
   for (const el of [source, model, effort, apiModel]) el.onfocus = load
+  // A key may have been added, or a local server started.
+  window.addEventListener('focus', load)
+  window.addEventListener('settings-closed', load)
   // Picking an API saves its defaults too, so it works without opening Settings (local servers need no key).
   source.onchange = async () => {
+    ready()
     const a = current()
     sync(await save((ai) => ({ provider: source.value, apis: a ? { ...ai.apis, [a.id]: apiOf(ai, a) } : ai.apis })))
   }
@@ -174,7 +204,13 @@ export function textPickers(): HTMLElement[] {
 export function imagePicker(): HTMLSelectElement {
   const sel = select(IMAGE_SOURCES, 'pollinations', 'Where images are generated')
   // Re-read on focus so changes made in the Settings dialog show up.
-  const load = () => api.settings.get().then((s) => (sel.value = s.image.provider))
+  const load = async () => {
+    const { image } = await api.settings.get()
+    sel.value = image.provider
+    const o = [...sel.options].find((o) => o.value === 'cloudflare')!
+    o.disabled = !image.cloudflare.accountId || !image.cloudflare.apiToken
+    o.textContent = IMAGE_SOURCES.cloudflare + (o.disabled ? ' — not set up' : '')
+  }
   sel.onfocus = load
   sel.onchange = async () => {
     const s = await api.settings.get()
@@ -361,7 +397,8 @@ export async function openSettings(): Promise<void> {
     [
       h('button', { textContent: 'Cancel', onclick: () => dlg.close() }),
       h('button', { class: 'primary', textContent: 'Save', onclick: async () => (await api.settings.set(collect()), dlg.close()) })
-    ]
+    ],
+    () => window.dispatchEvent(new Event('settings-closed'))
   )
   dlg.box.classList.add('settings')
 }

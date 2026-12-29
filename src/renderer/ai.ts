@@ -100,6 +100,10 @@ export function createAi(o: Hooks) {
   const past = h('button', { class: 'icon', textContent: 'History', title: 'Reopen a previous chat', onclick: () => (list.hidden ? showList() : hideList()) })
   const list = h('div', { class: 'chats', hidden: true })
   const grip = h('div', { class: 'grip', title: 'Drag to resize' })
+  const setReady = (ready: boolean) => {
+    send.disabled = !ready
+    send.title = ready ? 'Send (Enter)' : "This provider can't be used: pick another, or set it up in Settings"
+  }
   const label = (text: string, ...controls: HTMLElement[]) => h('label', {}, h('span', { textContent: text }), ...controls)
   const panel = h('aside', { class: 'ai-panel', hidden: true },
     grip,
@@ -108,7 +112,7 @@ export function createAi(o: Hooks) {
     list,
     suggest,
     input,
-    h('footer', {}, label('Text', ...textPickers()), ...(o.generateImage ? [h('button', { class: 'draw', textContent: 'Generate image…', title: 'Generate an image and add it at the cursor', onclick: o.generateImage })] : []), stop, send)
+    h('footer', {}, label('Text', ...textPickers(setReady)), ...(o.generateImage ? [h('button', { class: 'draw', textContent: 'Generate image…', title: 'Generate an image and add it at the cursor', onclick: o.generateImage })] : []), stop, send)
   )
   resizable(panel, grip)
 
@@ -226,7 +230,7 @@ export function createAi(o: Hooks) {
 
   async function run() {
     const instruction = input.value.trim()
-    if (job || !instruction) return
+    if (job || send.disabled || !instruction) return
     const path = o.path()
     const view = o.view()
     const open = view ? path : null

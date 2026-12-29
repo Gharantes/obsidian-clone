@@ -1,6 +1,6 @@
 import { movePath, parentOf } from './explorer.ts'
 import { isVideo, videoPreview } from './media.ts'
-import { imagePicker } from './settings.ts'
+import { imagePicker, textReady } from './settings.ts'
 import { imageTab } from './tabs.ts'
 import { ask, choose, h, modal, showMenu, type MenuItem } from './ui.ts'
 
@@ -102,6 +102,7 @@ export function generateImage(title: string, width: number, height: number, prom
         say(String(e), 'error')
       }
       for (const c of controls) c.disabled = false
+      write.disabled = !canWrite
     }
     const typed = () => input.value.trim() || void input.focus()
     const writePrompt = () => {
@@ -134,6 +135,13 @@ export function generateImage(title: string, width: number, height: number, prom
         dlg.close()
       })
     const write = h('button', { textContent: '✨ Write prompt with AI', title: 'Turns your idea into a detailed prompt you can edit', onclick: writePrompt })
+    let canWrite = true
+    textReady().then((ready) => {
+      canWrite = ready
+      if (ready) return
+      write.disabled = true
+      write.title = "The text provider can't be used: pick another in the AI sidebar, or set it up in Settings"
+    })
     const go = h('button', { class: 'primary', textContent: 'Generate', onclick: draw })
     const save = h('button', { class: 'primary', textContent: 'Save', hidden: true, onclick: keep })
     input.onkeydown = (k) => {

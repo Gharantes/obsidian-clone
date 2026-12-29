@@ -37,7 +37,7 @@ changing one here changes it there too. A change made in the launcher shows up t
 ## Sync
 
 The books you choose can stay the same on all your computers, through a small service on your own Cloudflare account. See
-[sync-server/README.md](sync-server/README.md) to set it up, then connect each computer in **Settings → Sync**.
+[sync-server/README.md](sync-server/README.md) to set it up, then connect each computer in **Settings → Sync**. With app-launcher, Habit RPG uses the same connection.
 
 - Books stay on this computer until you right-click one and choose *Sync this book*; ⟳ marks it. *Stop syncing* leaves
   every computer with its own copy and deletes the book, images included, from your Cloudflare storage.

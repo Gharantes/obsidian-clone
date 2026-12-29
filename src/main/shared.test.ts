@@ -36,8 +36,23 @@ test('shared settings win, and the missing ones are added', (t) => {
   assert.equal(read().claude.key, 'habit')
   assert.equal(read().apps['habit-rpg'].comfyUrl, 'c')
   assert.deepEqual(read().apps['obsidian-clone'].installed, { version: '1.2.3', path: '/app' })
-  assert.equal(read().sync, undefined)
+  assert.deepEqual(read().sync, own.sync)
   assert.deepEqual(openShared(file, parseSettings({})).ai, { ...s.ai, provider: 'claude-code' })
+})
+
+test('the sync connection is shared once there is one', (t) => {
+  const file = join(tempDir(t), 'shared.json')
+  const read = () => JSON.parse(readFileSync(file, 'utf8'))
+  writeFileSync(file, '{}')
+  const none = openShared(file, parseSettings({}))
+  assert.equal(none.sync.address, '')
+  assert.equal(read().sync, undefined)
+  saveShared(file, none, own)
+  assert.deepEqual(read().sync, own.sync)
+  writeFileSync(file, '{"sync":{"address":"b","key":"l"}}')
+  const s = openShared(file, parseSettings({}))
+  assert.equal(s.sync.address, 'b')
+  assert.ok(s.sync.device, 'a device without a name gets one')
 })
 
 test('saving only touches what changed', (t) => {

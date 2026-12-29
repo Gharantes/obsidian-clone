@@ -1,6 +1,7 @@
 // Settings shared with other apps through app-launcher's file, which exists once the launcher was opened.
 
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
 import type { Settings } from '../renderer/api.ts'
 import { parseSettings } from './settings.ts'
@@ -32,6 +33,8 @@ const toShared = (s: Settings) => ({
   claude: { path: s.ai.claudePath },
   apis: s.ai.apis,
   cloudflare: s.image.cloudflare,
+  // Only once connected: empty values would disconnect the other apps.
+  ...(s.sync.address && { sync: s.sync }),
   apps: { [APP]: { claudeModel: s.ai.claudeModel, imageServer: s.image.openai, pixiv: s.pixiv, reddit: s.reddit } }
 })
 
@@ -42,7 +45,9 @@ function fromShared(s: Settings, shared: any): Settings {
     ai: { ...s.ai, claudePath: shared.claude?.path, claudeModel: own?.claudeModel, apis: shared.apis },
     image: { ...s.image, openai: own?.imageServer, cloudflare: shared.cloudflare },
     pixiv: own?.pixiv,
-    reddit: own?.reddit
+    reddit: own?.reddit,
+    // The device's name goes into the titles of copies, so it can't be empty.
+    sync: shared.sync ? { ...shared.sync, device: shared.sync.device || s.sync.device || hostname() || 'Computer' } : s.sync
   })
 }
 

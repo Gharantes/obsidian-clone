@@ -114,7 +114,7 @@ export function createDetails(initial: Book, o: DetailsOpts) {
     if (name) await setCover(name)
   }
   const generate = async () => {
-    const path = await generateImage('Generate cover image', 768, 1024, `Book cover illustration for "${book.title}", no text`, book.id)
+    const path = await generateImage('Generate cover image', 768, 1024, `Book cover illustration for "${book.title}", no text`)
     if (!path) return
     await setCover(path)
     o.imagesChanged()

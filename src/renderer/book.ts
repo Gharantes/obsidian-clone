@@ -3,7 +3,7 @@ import { EditorState, type StateEffect } from '@codemirror/state'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import type { Book, Entry } from './api.ts'
 import { aiButton, createAi, takeChat } from './ai.ts'
-import { createAssets, createGallery, IMAGE_ICON, pickImage } from './assets.ts'
+import { createAssets, createGallery, generateImage, IMAGE_ICON, pickImage } from './assets.ts'
 import { createDetails, type DetailsOpts } from './details.ts'
 import { createExplorer, find, movePath } from './explorer.ts'
 import { livePreview } from './livePreview.ts'
@@ -49,7 +49,11 @@ type EditorOpts = {
 async function insertImage(book: string, view: EditorView) {
   const end = view.state.selection.main.to
   const path = await pickImage(book, 'Insert image or video', null, true)
-  if (!path || !view.dom.isConnected) return
+  if (path) embedImage(view, path, end)
+}
+
+function embedImage(view: EditorView, path: string, end: number) {
+  if (!view.dom.isConnected) return
   const at = Math.min(end, view.state.doc.length)
   const embed = `![[${path}]]`
   view.dispatch({ changes: { from: at, insert: embed }, selection: { anchor: at + embed.length } })
@@ -128,7 +132,18 @@ function createEditor(main: HTMLElement, pane: HTMLElement, book: string, o: Edi
     tree: () => tree,
     open: (path) => o.openNote(path, false),
     refresh: () => o.refresh(),
-    deleted: (path) => deleted(path)
+    deleted: (path) => deleted(path),
+    async generateImage() {
+      const note = current
+      if (!isBookNote(note)) return alert('Open a note first: the image is added at its cursor.')
+      const end = view.state.selection.main.to
+      const path = await generateImage('Generate image', 1024, 768)
+      if (!path) return
+      o.details.imagesChanged()
+      // Another tab may have been opened with the keyboard meanwhile.
+      if (current === note) embedImage(view, path, end)
+      else alert(`The note was closed, so the image is only in Assets: ${path}`)
+    }
   })
   window.addEventListener('beforeunload', () => timer && save())
   const extensions = [

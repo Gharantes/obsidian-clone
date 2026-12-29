@@ -187,7 +187,7 @@ async function imageResponse(request: Request): Promise<Response> {
   return new Response(body as Uint8Array<ArrayBuffer> | null, { status, headers })
 }
 
-const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' img: data:; media-src 'self' img:"
+const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' img: data: blob:; media-src 'self' img:"
 
 // The app's own page and scripts, built into dist/.
 async function pageResponse(request: Request): Promise<Response> {

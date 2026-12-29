@@ -3,7 +3,7 @@ import { Decoration, EditorView, type DecorationSet } from '@codemirror/view'
 import type { Entry } from './api.ts'
 import { find } from './explorer.ts'
 import { CHANGE, chatPlace, endSeparator, notePaths, noteName, parseReply, placeEdits, type Edit, type Turn } from './prompt.ts'
-import { imagePicker, textPickers } from './settings.ts'
+import { textPickers } from './settings.ts'
 import { ago, h } from './ui.ts'
 
 // Text the AI just wrote stays highlighted until the next edit.
@@ -20,8 +20,6 @@ const added = StateField.define<DecorationSet>({
 
 const listeners = new Map<string, (text: string) => void>()
 window.api.ai.onChunk((id, text) => listeners.get(id)?.(text))
-
-const IMAGE = /\{\{image:\s*([^}]*)\}\}/g
 
 const ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.13-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.13a.5.5 0 0 1 .96 0l1.58 6.13a2 2 0 0 0 1.44 1.44l6.13 1.58a.5.5 0 0 1 0 .96l-6.13 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.13a.5.5 0 0 1-.96 0Z"/><path d="M20 3v4M22 5h-4"/></svg>'
 
@@ -66,6 +64,8 @@ type Hooks = {
   refresh(): void
   // Called when Undo removes a note or folder the AI created.
   deleted(path: string): void
+  // Asks for an image and adds it to the open note. Not in the library.
+  generateImage?(): void
 }
 
 // A note the AI changed in its file (`before` null: created it, along with the folders up to `top`).
@@ -108,7 +108,7 @@ export function createAi(o: Hooks) {
     list,
     suggest,
     input,
-    h('footer', {}, label('Text', ...textPickers()), ...(o.library ? [] : [label('Images', imagePicker())]), stop, send)
+    h('footer', {}, label('Text', ...textPickers()), ...(o.generateImage ? [h('button', { class: 'draw', textContent: 'Generate image…', title: 'Generate an image and add it at the cursor', onclick: o.generateImage })] : []), stop, send)
   )
   resizable(panel, grip)
 
@@ -256,8 +256,6 @@ export function createAi(o: Hooks) {
     listeners.delete(id)
     const p = parse(raw)
     const note: Note = (text, cls = '') => reply.foot.append(h('span', { class: cls, textContent: text }))
-    const live = () => job === id && !stopped
-    if (live() && !error && p.edits.length) await drawImages(id, p.edits, live, (text) => (reply.body.textContent = text), note)
     reply.body.textContent = p.reply || (p.edits.length ? 'Done.' : stopped ? 'Stopped.' : error ? '' : 'The AI returned nothing.')
     if (error) note(error, 'error')
     if (job !== id) note('Stopped because you opened another note.')
@@ -273,19 +271,6 @@ export function createAi(o: Hooks) {
       }
     }
     save(path)
-  }
-
-  // Replaces each {{image: …}} with an embed of a generated picture, one at a time.
-  async function drawImages(id: string, edits: Edit[], live: () => boolean, status: (text: string) => void, note: Note) {
-    for (const e of edits) {
-      for (const [tag, prompt] of [...e.replace.matchAll(IMAGE)]) {
-        if (!live()) return
-        status('Drawing a picture…')
-        const r = await window.api.images.generate(id, prompt.trim(), 1024, 768)
-        e.replace = e.replace.replace(tag, 'path' in r ? `![[${r.path}]]` : '')
-        if ('error' in r) note(`Picture not drawn: ${r.error}`, 'error')
-      }
-    }
   }
 
   // Makes a reply's changes: new notes, the open note's edits in its editor, other notes' in their

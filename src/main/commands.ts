@@ -246,16 +246,9 @@ export function sharedCommands<W>(host: Host<W>): Record<string, Command<W>> {
         const name = files.baseName(path)
         return host.saveFile(win, name, { name: images.isVideoName(name) ? 'Video' : 'Image', extensions: [images.splitExt(name).ext] }, data)
       }),
-    // Generates an image into the top level of a book's images (the window's book by default).
-    // Cancelled with ai_cancel, like text.
-    image_generate: (win, { id, prompt, width, height, book = host.book(win) }) =>
-      moved(async () => {
-        if (!book) throw new Error('Window has no book')
-        const data = await cancellable(id, (signal) => imageApi.generate(host.settings().image, prompt, width, height, signal))
-        const file = await toWebp({ name: `AI image ${Date.now()}.${images.kind(data)!.ext}`, data })
-        images.add(db, book, '', file.name, file.data)
-        return file.name
-      }),
+    // Generates an image without saving it. Cancelled with ai_cancel, like text.
+    image_generate: (_, { id, prompt, width, height }) =>
+      cancellable(id, (signal) => imageApi.generate(host.settings().image, prompt, width, height, signal)),
 
     // --- Syncing ---
     sync_status: () => syncer.getStatus(),

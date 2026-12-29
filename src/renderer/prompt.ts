@@ -28,7 +28,7 @@ Then one block per change:
 - To add text, put the text it should follow in <find> and repeat it at the start of <replace>. An empty <find> inserts at <cursor/> or replaces the <selection> in the open note, and adds to the end of any other note.
 - To delete text, leave <replace> empty.
 - <create> makes a note that doesn't exist yet; missing folders in its path are made too. Folders only organize notes; they have no text of their own.
-- To add a picture, put {{image: a detailed visual description}} on its own line in <replace> or <create>.
+- You can't make pictures. If the user asks for one, tell them to press "Generate image…" below the chat.
 - Note text is Markdown, in the book's language unless asked otherwise. No preamble, no code fences.
 - Make no changes when the user only asks a question.`
 
@@ -36,6 +36,9 @@ Then one block per change:
 export const LIBRARY_SYSTEM = `You are a writing assistant inside an app where people write books. The user is in their library with no book open. Answer them and help with ideas, plans and drafts.
 
 You can't see or change their books here. If they ask for that, tell them to open the book and ask there. Answer in plain text, in the user's language, without tags.`
+
+// For turning a short idea into an image prompt.
+export const IMAGE_SYSTEM = `You write prompts for an image generator. The user gives you an idea for a picture. Reply with one detailed prompt in English: subject, setting, composition, lighting, mood and style, in at most 80 words. Keep everything the user asked for. Reply with the prompt only, without quotes, tags or comments.`
 
 const head = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '\n[…]' : s)
 const tail = (s: string, n: number) => (s.length > n ? '[…]\n' + s.slice(-n) : s)

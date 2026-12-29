@@ -260,6 +260,7 @@
       .ai-panel footer select { color: var(--fg); padding: 3px 6px; }
       .ai-panel footer select.model { max-width: 200px; }
       .ai-panel footer button { margin-left: auto; }
+      .ai-panel footer button.draw { margin-left: 0; }
       .ai-panel[data-state=running] .spark { animation: pulse 1s infinite alternate; }
       @keyframes pulse { to { opacity: .3; } }
 
@@ -305,6 +306,11 @@
       .dialog h2 { margin: 0 0 6px; font-size: 17px; }
       .dialog h3 { margin: 12px 0 2px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
       .dialog > input { width: 100%; }
+      .dialog.generate { width: 560px; max-height: 94vh; }
+      .dialog.generate > * { flex: none; }
+      .generate textarea { width: 100%; resize: vertical; }
+      .generate > button { align-self: flex-start; }
+      .generate img { max-width: 100%; max-height: 45vh; align-self: center; border-radius: 6px; }
       .dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
       .dialog fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
       .dialog details.provider { border: 1px solid var(--line); border-radius: 8px; padding: 0 12px; }

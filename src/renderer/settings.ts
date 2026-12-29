@@ -189,7 +189,7 @@ const section = (name: string, open: boolean, ...body: Node[]) =>
   h('details', { class: 'provider', open }, h('summary', { textContent: name }), h('fieldset', {}, ...body))
 
 // Settings dialog: one section per provider with how to reach it (executable, API key, server URL).
-// Which provider and model to use is picked in the AI sidebar.
+// Which provider and model to use is picked in the AI sidebar, or when generating an image.
 export async function openSettings(): Promise<void> {
   let s: Settings = await api.settings.get()
 
@@ -340,7 +340,7 @@ export async function openSettings(): Promise<void> {
   const aiHint = 'Choose which provider and model to use in the AI sidebar.'
   const pages: [string, Node[], string?][] = [
     ['AI Writing', [...(api.phone ? [] : [claude]), ...apis.map((x) => x.el)], aiHint],
-    ['AI Images', [pollinations, cloudflare, imageOpenai], aiHint],
+    ['AI Images', [pollinations, cloudflare, imageOpenai], 'Choose which provider to use when you generate an image.'],
     ['pixiv', pixivPage],
     ['Reddit', redditPage],
     ['Sync', syncPage(s)],

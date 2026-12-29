@@ -70,7 +70,7 @@ Baseten ($30). These are fine for trying a model, not for ongoing free use.
 
 ## Images (covers and pictures in notes)
 
-Settings → Images. Checked **2026-10-20**.
+Set up in Settings → AI Images, and picked when you generate an image. Checked **2026-10-20**.
 
 | Option | Cost | Notes |
 |---|---|---|

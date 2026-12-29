@@ -12,12 +12,15 @@ import { failure, sharedCommands, type Command } from './commands.ts'
 import { message, type Db } from './db.ts'
 import { loadSettings, saveSettings } from './settings.ts'
 import { serveImage } from './serve.ts'
+import { openShared, saveShared } from './shared.ts'
 import { CLAIMED, Syncer } from './syncRun.ts'
 import { runInThread } from './syncThread.ts'
 
 // OBSIDIAN_CLONE_DIR keeps development and tests away from the real library.
 const dir = process.env.OBSIDIAN_CLONE_DIR || join(app.getPath('appData'), 'obsidian-clone')
 const settingsFile = join(dir, 'settings.json')
+// See shared.ts.
+const sharedFile = process.env.OBSIDIAN_CLONE_DIR ? join(dir, 'shared.json') : join(app.getPath('appData'), 'app-launcher', 'shared.json')
 const workdir = join(dir, 'ai-workdir')
 const home = app.getPath('home')
 mkdirSync(dir, { recursive: true })
@@ -199,7 +202,8 @@ async function pageResponse(request: Request): Promise<Response> {
 
 function start() {
   db = books.openDb(join(dir, 'library.db'))
-  settings = loadSettings(settingsFile)
+  const installed = app.isPackaged ? { version: app.getVersion(), path: process.env.APPIMAGE || app.getPath('exe') } : undefined
+  settings = openShared(sharedFile, loadSettings(settingsFile), installed)
   syncer = new Syncer({
     run: runInThread,
     dir,
@@ -217,7 +221,11 @@ function start() {
       syncer,
       claimed,
       settings: () => settings,
-      saveSettings: (s) => saveSettings(settingsFile, (settings = s)),
+      saveSettings(s) {
+        const old = settings
+        saveSettings(settingsFile, (settings = s))
+        saveShared(sharedFile, old, s)
+      },
       deviceName: () => hostname() || 'Computer',
       id: (win) => win.id,
       book: (win) => windows.get(win) ?? null,

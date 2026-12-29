@@ -31,6 +31,9 @@ A clone of [Obsidian](https://obsidian.md), the Markdown knowledge base app, sha
 
 Pick the provider and model in the AI sidebar; Settings only holds how to reach each one.
 
+With [app-launcher](https://github.com/Gharantes/app-launcher) on the computer, these settings are shared with its other apps:
+changing one here changes it there too. A change made in the launcher shows up the next time this app starts.
+
 ## Sync
 
 The books you choose can stay the same on all your computers, through a small service on your own Cloudflare account. See

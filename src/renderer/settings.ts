@@ -85,7 +85,7 @@ const field = (label: string, ...control: (Node | string)[]) => h('label', { cla
 
 // Claude Code is a program on the computer.
 const AI_SOURCES: Record<string, string> = { ...(!api.phone && { 'claude-code': 'Claude Code' }), ...Object.fromEntries(APIS.map((a) => [a.id, a.name])) }
-const IMAGE_SOURCES = { pollinations: 'Pollinations', cloudflare: 'Cloudflare', openai: 'OpenAI-compatible' }
+const IMAGE_SOURCES = { pollinations: 'Pollinations', cloudflare: 'Cloudflare Workers AI', openai: 'OpenAI-compatible' }
 
 // `claude --model` aliases (each is the latest version) and `--effort` levels; '' is Claude Code's default.
 const CLAUDE_MODELS = { '': 'Default model', fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' }
